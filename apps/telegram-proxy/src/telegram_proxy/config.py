@@ -207,11 +207,11 @@ def parse(data: dict, bots_dir: Optional[Path] = None) -> Settings:
                 raise ConfigError(f"{where}: chats is required: a list of chat ids, [] for none, "
                                   f"or \"*\" for all")
             if methods & UPDATE_METHODS:
-                other = updates_owner.get(bname)
+                other = updates_owner.get(files[bname])       # two names for one token are still one bot
                 if other is not None:
                     raise ConfigError(f"bot {bname}: clients {other} and {cname} both receive its updates "
                                       f"(getUpdates/setWebhook/deleteWebhook); Telegram has one consumer per bot")
-                updates_owner[bname] = str(cname)
+                updates_owner[files[bname]] = str(cname)
             grants[bname] = Grant(bot=bname, methods=methods, chats=_chats(where, g["chats"]))
         clients[cname] = Client(name=cname, token_sha256=digest, socket=sock, grants=grants)
 

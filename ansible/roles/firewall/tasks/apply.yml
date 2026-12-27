@@ -65,13 +65,16 @@
   loop: "{{ firewall_rules }}"
   changed_when: true
 
-# In one step on the workstation: if this run was held up for so long that the timer
-# has already run, nothing would undo a mistake any more.
+# On the workstation in one go: if this run was held up for so long that the timer has already
+# run, nothing would undo a mistake any more. "waiting", because a timer whose rollback is
+# running at this moment is still "active"; checked again, in case it started in between.
 - name: Switch the firewall on, but only while the rollback is armed
   ansible.builtin.shell: |
-    systemctl is-active --quiet {{ firewall_rollback_unit | quote }}.timer || {
-      echo "The rollback has already run. The firewall is off; run again." >&2; exit 1; }
-    ufw --force enable
+    armed() { [ "$(systemctl show --property=SubState --value {{ firewall_rollback_unit | quote }}.timer)" = waiting ]; }
+    if armed && ufw --force enable && armed; then exit 0; fi
+    ufw --force disable
+    echo "The firewall is off: ufw failed, or the rollback has already run. Run again." >&2
+    exit 1
   changed_when: true
 
 - name: Prove that a new SSH connection works
@@ -82,8 +85,13 @@
 
 # Fails when the timer has already run, that is, when the proof came too late.
 - name: Cancel the rollback
-  ansible.builtin.command:
-    argv: [systemctl, stop, "{{ firewall_rollback_unit }}.timer"]
+  ansible.builtin.shell: |
+    set -eu
+    unit={{ firewall_rollback_unit | quote }}
+    systemctl stop "$unit.timer"
+    if [ "$(systemctl show --property=ActiveState --value "$unit.service")" != inactive ]; then
+      echo "The rollback is running: the firewall will be off. Run again." >&2; exit 1
+    fi
   changed_when: false
 
 - name: Read the result

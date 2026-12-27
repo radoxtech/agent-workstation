@@ -11,7 +11,8 @@
 # ctime (%Z), because a copied file can keep an old mtime; the grant directory itself, because
 # its ctime is the only trace of a removed secret.
 - name: "Check whether the process is older than its files - {{ proxy_service_name }}"
-  ansible.builtin.shell: |
+  # No pipefail: a missing file makes stat fail, and that is fine here.
+  ansible.builtin.shell: |  # noqa: risky-shell-pipe
     set -eu
     name={{ proxy_service_name | quote }}
     grants={{ vault_grants_dir | quote }}/$name

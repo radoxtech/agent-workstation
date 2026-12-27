@@ -69,7 +69,7 @@
 
 # Fails when the timer has already run, that is, when the proof came too late.
 - name: Cancel the rollback
-  ansible.builtin.command:
+  ansible.builtin.command:  # noqa: command-instead-of-module
     argv: [systemctl, stop, "{{ ssh_hardening_rollback_unit }}.timer"]
   changed_when: false
 

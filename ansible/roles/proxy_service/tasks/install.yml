@@ -13,7 +13,7 @@
       - "{{ proxy_service_source }}"
   delegate_to: localhost
   become: false
-  run_once: true
+  run_once: true  # noqa: run-once[task]
   changed_when: false
   check_mode: false
 
@@ -24,7 +24,7 @@
     get_checksum: true
   delegate_to: localhost
   become: false
-  run_once: true
+  run_once: true  # noqa: run-once[task]
   register: proxy_service_wheels
   failed_when: proxy_service_wheels.files | length != 1
 
@@ -88,8 +88,7 @@
 
         - name: "Create the venv - {{ proxy_service_name }}"
           ansible.builtin.command: "/usr/bin/python3 -m venv --clear {{ proxy_service_venv }}"
-          args:
-            creates: "{{ proxy_service_venv }}/lib/python{{ proxy_service_python.stdout }}/site-packages/pip"
+          changed_when: true
 
         - name: "Install the dependencies, checked against their hashes - {{ proxy_service_name }}"
           ansible.builtin.command: >-

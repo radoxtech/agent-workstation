@@ -1,3 +1,5 @@
+# shellcheck shell=bash
+# shellcheck disable=SC2034  # the scripts that source this file use the colours
 # Sourced by wallet.sh and pass-export.sh: messages and the list of names that may be exported.
 
 RED='' GREEN='' YELLOW='' NC=''

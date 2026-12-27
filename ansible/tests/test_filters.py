@@ -7,6 +7,7 @@ import pytest
 import workstation as w
 from git_proxy.proxy import load_settings
 from llm_proxy.app import load_clients, load_config
+from telegram_proxy.config import NEVER_ALLOWED, NEVER_ALLOWED_PREFIXES
 from telegram_proxy.config import load as load_telegram
 
 PROXIES = ["llm-proxy", "git-proxy", "telegram-proxy"]
@@ -175,6 +176,16 @@ def test_one_agent_receives_the_updates_of_a_bot(write, first, second, fine):
         load_telegram(write(telegram(agents)))
 
 
+def test_two_names_for_one_bot_are_one_bot():
+    agents = {n: {"account": "agent", "telegram": {"bots": {b: {"chats": []}}}} for n, b in (("a1", "one"), ("b1", "two"))}
+    changes = dict(agents=agents, telegram_bots={"one": "TELEGRAM_BOT_ALERTS", "two": "TELEGRAM_BOT_ALERTS"})
+    assert any("both receive the updates" in p for p in problems(**changes))
+
+
+def test_never_allowed_methods_are_those_of_the_app():
+    assert (w.NEVER_ALLOWED, w.NEVER_ALLOWED_PREFIXES) == (NEVER_ALLOWED, NEVER_ALLOWED_PREFIXES)
+
+
 def test_grants_go_to_the_right_owner_only():
     grants = w.vault_grant_list(AGENTS, SECRETS, PROXIES)
     assert {"service": "llm-proxy", "owner": "llm-proxy", "src": "OPENROUTER_API_KEY",
@@ -258,6 +269,8 @@ def test_an_agent_may_not_run_as_a_proxy():
     (("telegram", "bots"), {}, "at least one bot"),
     (("telegram", "bots"), {"other": {"chats": []}}, "other not in telegram_proxy_bots"),
     (("telegram", "bots"), {"alerts": {}}, "chats is required"),
+    (("telegram", "bots"), {"alerts": {"methods": "getUpdates", "chats": []}}, "must be a list"),
+    (("telegram", "bots"), {"alerts": {"methods": ["banChatMember"], "chats": []}}, "never allows banchatmember"),
 ])
 def test_mistakes_in_an_agent(path, value, message):
     agents = copy.deepcopy(AGENTS)

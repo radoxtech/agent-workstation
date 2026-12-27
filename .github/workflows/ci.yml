@@ -64,7 +64,8 @@ jobs:
       - name: Lint
         run: $LINT playbook.yml playbook-tailscale-acl.yml
       - name: Check the shell scripts
-        run: shellcheck ../wallet/*.sh
+        working-directory: wallet
+        run: shellcheck -x *.sh
 
   secrets:
     name: Secret scan

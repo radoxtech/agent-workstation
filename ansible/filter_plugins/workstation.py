@@ -21,6 +21,12 @@ GITHUB_SECRETS = ("key", "api_token", "api_create_token", "api_write_token")
 CLIENT_PREFIX = "client-"  # store files with the agents' local tokens
 # telegram-proxy lets only one client per bot use these; without "methods" its defaults include getUpdates.
 RECEIVE_UPDATES = {"getupdates", "setwebhook", "deletewebhook"}
+# Refused by telegram-proxy in any case (its NEVER_ALLOWED; a test compares the two).
+NEVER_ALLOWED = {
+    "logout", "close", "banchatmember", "unbanchatmember", "kickchatmember", "restrictchatmember", "promotechatmember",
+    "setchatadministratorcustomtitle", "banchatsenderchat", "unbanchatsenderchat", "setchatpermissions",
+    "approvechatjoinrequest", "declinechatjoinrequest", "setchatmenubutton"}
+NEVER_ALLOWED_PREFIXES = ("setmy", "deletemy")
 
 _AGENT = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
 _SECRET = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
@@ -272,11 +278,18 @@ def telegram_proxy_config(bots, agents, hashes, socket_dir, keys_dir):
             if "chats" not in grant:
                 raise SettingsError(f"{where}: {bot}: chats is required ([] for none, \"*\" for all)")
             methods = grant.get("methods")
-            if methods is None or RECEIVE_UPDATES & {str(m).lower() for m in methods}:
-                if bot in receives:
-                    raise SettingsError(f"agents {receives[bot]} and {name} both receive the updates of bot {bot}, but "
+            if methods is not None:
+                methods = {m.lower() for m in _names(methods, f"{where}: {bot}: methods")}
+                bad = sorted(m for m in methods if m in NEVER_ALLOWED or m.startswith(NEVER_ALLOWED_PREFIXES)
+                             or not re.fullmatch("[a-z]{1,64}", m))
+                if bad:
+                    raise SettingsError(f"{where}: {bot}: telegram-proxy never allows {', '.join(bad)}")
+            if methods is None or RECEIVE_UPDATES & methods:
+                secret = bots[bot]           # two names for one token are still one bot
+                if secret in receives:
+                    raise SettingsError(f"agents {receives[secret]} and {name} both receive the updates of bot {bot}, but "
                                         f"Telegram gives them to one only: list the methods of one agent without getUpdates")
-                receives[bot] = name
+                receives[secret] = name
         clients[name] = {"token_sha256": digest, "socket": f"{socket_dir}/{name}/bot-api.sock",
                          "bots": {bot: dict(grant) for bot, grant in grants.items()}}
     if not clients:

@@ -82,8 +82,7 @@
   vars:
     firewall_blocked_dns: >-
       {{ (firewall_resolv.stdout | default('')) | regex_findall('(?m)^nameserver\s+([^\s%]+)')
-         | difference(firewall_dns_servers | map('string') | list)
-         | blocked_addresses(firewall_egress_deny_cidrs) }}
+         | blocked_addresses(firewall_egress_deny_cidrs, firewall_dns_servers) }}
 
 - name: Say whether the firewall matches
   ansible.builtin.debug:

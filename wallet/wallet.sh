@@ -84,7 +84,7 @@ encoded_value() { awk -F'\t' -v k="$1" '$1 == k { print $2; found = 1 } END { ex
 
 init_wallet() {
     require_tools
-    [ -d "$WALLET_DIR" ] && [ -w "$WALLET_DIR" ] || die "$WALLET_DIR does not exist or is not writable. Create it once:
+    [[ -d "$WALLET_DIR" && -w "$WALLET_DIR" ]] || die "$WALLET_DIR does not exist or is not writable. Create it once:
   sudo install -d -o \"\$(id -un)\" -m 700 \"$WALLET_DIR\""
     chmod 700 "$WALLET_DIR"
 

@@ -162,6 +162,14 @@ def test_config_with_two_update_consumers_of_one_bot_is_refused():
         parse(data)
 
 
+def test_a_second_name_for_the_same_bot_is_no_way_around_it():
+    data = config()
+    data["bots"]["alias"] = data["bots"]["alerts"]
+    data["clients"]["other"]["bots"]["alias"] = {"methods": ["getUpdates"], "chats": []}
+    with pytest.raises(ConfigError, match="both receive its updates"):
+        parse(data)
+
+
 def test_webhook_counts_as_an_update_consumer():
     data = config()
     data["clients"]["other"]["bots"]["alerts"] = {"methods": ["setWebhook"], "chats": []}

@@ -120,6 +120,10 @@
 
 # --- Grants -------------------------------------------------------------------------------
 # Root owns the directories, so an account can read its files but not replace them.
+- name: Read the accounts that exist (--check has not created new ones)
+  ansible.builtin.getent:
+    database: passwd
+
 - name: Create one grant directory per proxy and agent
   ansible.builtin.file:
     path: "{{ vault_grants_dir }}/{{ item.service }}"
@@ -130,6 +134,7 @@
   loop: "{{ agents | vault_grant_list(vault_secrets, proxies) | vault_grant_dirs }}"
   loop_control:
     label: "{{ item.service }}"
+  when: not ansible_check_mode or item.owner in ansible_facts['getent_passwd']
   register: vault_grant_directories
 
 - name: Check which declared secrets are in the store
@@ -155,7 +160,9 @@
   # --check has not created a new directory, and copy fails without one.
   when:
     - item.stat.exists
-    - not ansible_check_mode or item.item.service not in vault_new_directories
+    - >-
+      not ansible_check_mode or
+      (item.item.service not in vault_new_directories and item.item.owner in ansible_facts['getent_passwd'])
   vars:
     vault_new_directories: "{{ vault_grant_directories.results | selectattr('changed') | map(attribute='item.service') | list }}"
   diff: false  # --diff would print the secrets

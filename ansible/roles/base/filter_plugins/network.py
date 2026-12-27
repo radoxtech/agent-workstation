@@ -37,9 +37,9 @@ def address_allowed(address, networks):
     return any(parsed in ipaddress.ip_network(str(network)) for network in networks)
 
 
-def blocked_addresses(addresses, networks):
-    """Return the addresses that are in one of the networks."""
-    return [a for a in addresses if address_allowed(a, networks)]
+def blocked_addresses(addresses, networks, exceptions=()):
+    """Return the addresses that are in one of the networks, but in none of the exceptions."""
+    return [a for a in addresses if address_allowed(a, networks) and not address_allowed(a, exceptions)]
 
 
 class FilterModule:
