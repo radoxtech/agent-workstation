@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Managed by Ansible (role antigravity). Shows Antigravity's display to one viewer:
+#   ssh -t -L 5900:/run/antigravity-view/vnc.sock <workstation> antigravity-view
+# then open vnc://127.0.0.1:5900 on your computer. No port is opened on the workstation; only
+# the account that runs this can open the socket.
+set -euo pipefail
+account={{ antigravity_account }}
+if [ "$(id -un)" = "$account" ]; then
+    echo "antigravity-view: run this as an administrator, not as $account" >&2
+    exit 1
+fi
+# Only Antigravity can write this file, and it is gone when the service stops.
+display=$(sudo cat /run/antigravity/display 2>/dev/null) || {
+    echo "antigravity-view: the app is not running, see: journalctl -u antigravity" >&2
+    exit 1
+}
+directory=/run/antigravity-view
+sudo systemctl stop antigravity-view 2>/dev/null || true
+sudo install -d -m 2750 -o "$account" -g "$(id -gn)" "$directory"
+sudo rm -f "$directory/vnc.sock"
+trap 'sudo systemctl stop antigravity-view 2>/dev/null || true' EXIT
+# x11vnc always opens port 5900 over IPv6, without a password. In a network of its own nobody
+# can reach it; the socket still works.
+sudo systemd-run --quiet --collect --unit=antigravity-view --uid="$account" --property=UMask=0007 --property=PrivateNetwork=yes \
+    --property=RuntimeMaxSec={{ antigravity_view_limit }} \
+    x11vnc -display "$display" -auth "$(getent passwd "$account" | cut -d: -f6)/.Xauthority" -rfbport 0 \
+    -unixsock "$directory/vnc.sock" -nopw -once -timeout {{ antigravity_view_timeout }} -nolookup -quiet
+for _ in $(seq 50); do
+    if [ -S "$directory/vnc.sock" ]; then break; fi
+    sleep 0.1
+done
+[ -S "$directory/vnc.sock" ] || { echo "antigravity-view: x11vnc did not start" >&2; exit 1; }
+echo "Ready for {{ antigravity_view_timeout }} seconds: open vnc://127.0.0.1:5900 on your computer. Ctrl-C ends it."
+while systemctl is-active --quiet antigravity-view; do sleep 1; done

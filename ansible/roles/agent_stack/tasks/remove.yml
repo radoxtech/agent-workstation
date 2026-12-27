@@ -1,0 +1,32 @@
+---
+# The workspace and the volumes with OpenCode's sessions stay; docs/agent.md says how to
+# delete them.
+- name: Look up the account of the old stack
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ agent_stack_old_account }}"
+    fail_key: false
+
+- name: Remove the containers and their images
+  ansible.builtin.command:
+    argv: "{{ item }}"
+  loop:
+    - [docker, compose, "--project-directory={{ agent_stack_dir }}", "--file={{ agent_stack_dir }}/compose.yml", down,
+       --remove-orphans]
+    - [docker, image, prune, --all, --force, --filter, label=agent-workstation.stack]
+  become: true
+  become_user: "{{ agent_stack_old_account }}"
+  environment:
+    DOCKER_HOST: "unix:///run/user/{{ ansible_facts['getent_passwd'][agent_stack_old_account][1] }}/docker.sock"
+  changed_when: true
+  when:
+    - not ansible_check_mode
+    - ansible_facts['getent_passwd'][agent_stack_old_account] is not none
+
+- name: Remove the files of the stack
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /usr/local/bin/agent-run
+    - "{{ agent_stack_dir }}"

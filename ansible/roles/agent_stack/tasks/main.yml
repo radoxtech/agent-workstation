@@ -1,0 +1,19 @@
+---
+# An agent and its tools in containers of an agent account, without any real key.
+- name: Look for the account of an installed stack
+  ansible.builtin.slurp:
+    src: "{{ agent_stack_dir }}/account"
+  register: agent_stack_marker
+  failed_when: false
+
+- name: Remove a stack that is switched off or moves to another account
+  ansible.builtin.include_tasks: remove.yml
+  vars:
+    agent_stack_old_account: "{{ agent_stack_marker.content | b64decode | trim }}"
+  when:
+    - agent_stack_marker.content is defined
+    - not agent_stack_enabled | bool or agent_stack_old_account != agent_stack_account
+
+- name: Install the stack
+  ansible.builtin.include_tasks: install.yml
+  when: agent_stack_enabled | bool

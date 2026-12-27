@@ -53,6 +53,12 @@ git_proxy_github:
 telegram_proxy_bots:
   alerts: TELEGRAM_BOT_ALERTS
 
+# An agent in containers that uses the proxies, see docs/agent.md:
+# agent_stack_enabled: true
+# agent_stack_agent: my-agent
+# agent_stack_upstream: openrouter
+# agent_stack_models: [z-ai/glm-5.3-flash@<host>]
+
 # Generated on the workstation; the run prints the public key to add to GitHub.
 vault_github_ssh_key: GITHUB_AGENT_SSH_KEY
 

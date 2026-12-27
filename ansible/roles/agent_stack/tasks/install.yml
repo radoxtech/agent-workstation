@@ -1,0 +1,126 @@
+---
+- name: Look up the account of the agent
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ agent_stack_account }}"
+    fail_key: "{{ not ansible_check_mode }}"
+
+# Owned by root: an agent cannot change how its own container is set up from inside it.
+- name: Create the directories of the stack
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  loop: >-
+    {{ ['/var/lib/agent-workstation', agent_stack_dir]
+       + (['config', 'config/opencode', 'config/git']
+          + ((agent_stack_opencode_files + agent_stack_fetch_files) | map('dirname') | reject('equalto', '') | unique | list)
+          ) | map('regex_replace', '^', agent_stack_dir ~ '/') | list }}
+
+- name: Copy the build files
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ agent_stack_dir }}/{{ item.dest }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop: >-
+    {{ (agent_stack_opencode_files + agent_stack_fetch_files) | map('stack_file', agent_stack_source) | list
+       + [{'src': agent_stack_ssh_client, 'dest': 'git-proxy-ssh.py'}] }}
+  loop_control:
+    label: "{{ item.dest }}"
+
+- name: Write the settings of OpenCode and git
+  ansible.builtin.copy:
+    content: "{{ item.content }}\n"
+    dest: "{{ agent_stack_dir }}/config/{{ item.dest }}"
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - {dest: opencode/opencode.json, content: "{{ agent_stack_config }}"}
+    - {dest: git/gitconfig, content: "{{ agent_stack_gitconfig }}"}
+  loop_control:
+    label: "{{ item.dest }}"
+
+# A directory that was removed and made again is a new one, but a running container keeps the
+# old one. With the inodes in its label, it is recreated then.
+- name: Look at the directories that the container mounts
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop: "{{ agent_stack_mounts }}"
+  register: agent_stack_mounted
+
+- name: Write the compose file
+  ansible.builtin.template:
+    src: "{{ agent_stack_source }}/compose.yml.j2"
+    dest: "{{ agent_stack_dir }}/compose.yml"
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Remember the account of the stack
+  ansible.builtin.copy:
+    content: "{{ agent_stack_account }}\n"
+    dest: "{{ agent_stack_dir }}/account"
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Install agent-run
+  ansible.builtin.template:
+    src: "{{ agent_stack_source }}/agent-run.j2"
+    dest: /usr/local/bin/agent-run
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Look for the rootless Docker of the account
+  ansible.builtin.stat:
+    path: "/run/user/{{ ansible_facts['getent_passwd'][agent_stack_account][1] }}/docker.sock"
+  when: ansible_facts['getent_passwd'][agent_stack_account] is not none
+  register: agent_stack_docker
+
+- name: Say what --check cannot preview
+  ansible.builtin.debug:
+    msg: A real run also builds and starts the containers.
+  when: ansible_check_mode
+
+- name: Run the containers
+  when: not ansible_check_mode
+  become: true
+  become_user: "{{ agent_stack_account }}"
+  environment:
+    DOCKER_HOST: "unix:///run/user/{{ ansible_facts['getent_passwd'][agent_stack_account][1] }}/docker.sock"
+  block:
+    # As the account: root would follow a symlink that an agent put there.
+    - name: Create the workspace
+      ansible.builtin.file:
+        path: "{{ agent_stack_workspace }}"
+        state: directory
+        mode: '0750'
+
+    # Builds only images that do not exist yet; their tags change with their files.
+    - name: Build and start the containers
+      ansible.builtin.command:
+        argv:
+          - docker
+          - compose
+          - --progress=plain
+          - --project-directory={{ agent_stack_dir }}
+          - --file={{ agent_stack_dir }}/compose.yml
+          - up
+          - --detach
+          - --wait
+          - --wait-timeout=120
+          - --remove-orphans
+      register: agent_stack_up
+      changed_when: agent_stack_up.stderr is search('(Created|Recreated|Started|Removed)\s*$', multiline=True)
+
+    - name: Remove images of earlier versions
+      ansible.builtin.command:
+        argv: [docker, image, prune, --all, --force, --filter, label=agent-workstation.stack]
+      register: agent_stack_prune
+      changed_when: "'eleted' in agent_stack_prune.stdout"

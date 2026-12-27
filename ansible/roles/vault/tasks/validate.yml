@@ -18,3 +18,26 @@
     vault_problems: >-
       {{ agents | settings_problems(agent_accounts, proxies, vault_secrets, vault_github_ssh_key,
                                     llm_proxy_upstreams, git_proxy_gitlab, git_proxy_github, telegram_proxy_bots) }}
+
+- name: Check the settings of the agent stack
+  ansible.builtin.assert:
+    that: stack_problems | length == 0
+    fail_msg: "{{ ['Fix your settings:'] + stack_problems }}"
+    quiet: true
+  vars:
+    stack_problems: >-
+      {{ agent_stack_agent | agent_stack_problems(agents, agent_accounts, proxies, llm_proxy_upstreams,
+                                                  agent_stack_upstream, agent_stack_models) }}
+  when: agent_stack_enabled | bool
+
+- name: Check the settings of Antigravity
+  ansible.builtin.assert:
+    that: app_problems | length == 0
+    fail_msg: "{{ ['Fix your settings:'] + app_problems }}"
+    quiet: true
+  vars:
+    app_problems: >-
+      {{ antigravity_account | antigravity_problems(agents, agent_accounts,
+           agents[agent_stack_agent].account if agent_stack_enabled | bool else '',
+           antigravity_url, antigravity_sha256) }}
+  when: antigravity_enabled | bool

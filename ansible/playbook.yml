@@ -44,3 +44,6 @@
       when: "'git-proxy' in proxies"
     - role: telegram_proxy
       when: "'telegram-proxy' in proxies"
+    # Always included: they also remove what is switched off.
+    - role: agent_stack
+    - role: antigravity

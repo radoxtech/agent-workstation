@@ -1,0 +1,21 @@
+#!/bin/sh
+# Managed by Ansible (role agent_stack). Starts OpenCode in its container:
+#   agent-run                     the terminal interface
+#   agent-run run "Fix the test"  any other OpenCode command
+#   agent-run --shell             a shell in the container
+set -eu
+account={{ agent_stack_account }}
+cd /
+if [ "$(id -un)" != "$account" ]; then
+    exec sudo -H -u "$account" -- "$0" "$@"
+fi
+if [ "${1:-}" = --shell ]; then
+    shift
+    set -- bash "$@"
+else
+    set -- opencode "$@"
+fi
+flags=-i
+if [ -t 0 ] && [ -t 1 ]; then flags=-it; fi
+export DOCKER_HOST="unix:///run/user/$(id -u)/docker.sock"
+exec docker exec "$flags" -e "TERM=${TERM:-xterm-256color}" agent-stack-opencode "$@"

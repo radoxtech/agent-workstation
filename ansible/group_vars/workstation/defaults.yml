@@ -47,6 +47,30 @@ vault_github_ssh_key: ""
 # --- Sockets ------------------------------------------------------------------------------
 socket_root: /var/lib/agent-workstation/sockets
 
+# --- An agent in containers (docs/agent.md) ----------------------------------------------
+# OpenCode, with an MCP server that reads web pages in a container of its own.
+agent_stack_enabled: false
+agent_stack_agent: my-agent               # one of "agents"; its account needs docker: true
+agent_stack_upstream: openrouter          # one of llm_proxy_upstreams
+# Names as the upstream calls them; the first one is the default.
+agent_stack_models: []
+agent_stack_fetch_mcp: true
+# false: the agent reaches the proxies and the MCP server, nothing else.
+agent_stack_internet: true
+agent_stack_workspace: "/home/{{ agents[agent_stack_agent].account }}/workspace"
+agent_stack_memory: 8g
+agent_stack_pids: 2000
+
+# --- Google Antigravity (docs/antigravity.md) --------------------------------------------
+# The desktop app on a virtual display. It signs in to your Google account, so it needs an
+# account of its own in agent_accounts.
+antigravity_enabled: false
+antigravity_account: antigravity
+antigravity_url: ""
+antigravity_sha256: ""
+antigravity_memory: 8G
+antigravity_display_size: 1600x1000
+
 # --- System ---------------------------------------------------------------------------------
 base_unattended_upgrades: true
 base_disable_sleep: true

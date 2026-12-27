@@ -1,0 +1,8 @@
+---
+# Settings for you to change are in group_vars/workstation/defaults.yml.
+antigravity_root: /opt/antigravity
+# Seconds that a view waits for a viewer, and its longest duration.
+antigravity_view_timeout: 120
+antigravity_view_limit: 1800
+antigravity_browser: firefox
+antigravity_programs: "{{ antigravity_files.files | map(attribute='path') | select('search', '(?i)/antigravity$') | list }}"

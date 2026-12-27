@@ -1,0 +1,29 @@
+---
+# The account, its home and its Google session stay; docs/antigravity.md says how to end them.
+- name: Look for the Antigravity service
+  ansible.builtin.stat:
+    path: /etc/systemd/system/antigravity.service
+  register: antigravity_old_unit
+
+- name: Stop and disable Antigravity
+  ansible.builtin.systemd_service:
+    name: antigravity
+    state: stopped
+    enabled: false
+  when: antigravity_old_unit.stat.exists
+
+# Always, because an installation that failed has files but no service.
+- name: Remove its files
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ antigravity_root }}"
+    - /usr/local/libexec/antigravity-display
+    - /usr/local/bin/antigravity-view
+    - /etc/systemd/system/antigravity.service
+
+- name: Make systemd forget the service
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: antigravity_old_unit.stat.exists

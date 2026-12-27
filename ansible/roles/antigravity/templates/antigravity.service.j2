@@ -1,0 +1,18 @@
+# Managed by Ansible (role antigravity).
+[Unit]
+Description=Google Antigravity on a virtual display
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User={{ antigravity_account }}
+Group={{ antigravity_account }}
+RuntimeDirectory=antigravity
+RuntimeDirectoryMode=0700
+ExecStart=/usr/local/libexec/antigravity-display {{ antigravity_programs | first }}
+Restart=always
+RestartSec=5
+MemoryMax={{ antigravity_memory }}
+
+[Install]
+WantedBy=multi-user.target

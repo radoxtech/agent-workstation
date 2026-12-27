@@ -1,0 +1,31 @@
+# Managed by Ansible (role agent_stack).
+# A repository can set its own name and address.
+[user]
+	name = {{ agent_stack_agent }}
+	email = {{ agent_stack_agent }}@agent-workstation.invalid
+[safe]
+	directory = *
+{% if agent_stack_git %}
+# HTTPS goes to git-proxy, which adds the real credentials. The helper reads the local
+# token on every use, so a new token works at once and never lands in a URL.
+[credential "http://127.0.0.1:8092"]
+	helper = "!f() { test \"$1\" = get || exit 0; echo username=agent; echo \"password=$(cat /run/secrets/GIT_PROXY_TOKEN)\"; }; f"
+{% if git_proxy_gitlab %}
+{% set gitlab = git_proxy_gitlab.base_url | default('https://gitlab.com') | regex_replace('/+$', '') %}
+{% set gitlab_host = gitlab | regex_replace('^https?://', '') %}
+# git-proxy calls the route gitlab.com for every server.
+[url "http://127.0.0.1:8092/gitlab.com/"]
+	insteadOf = {{ gitlab }}/
+	insteadOf = git@{{ gitlab_host }}:
+{% endif %}
+{% if git_proxy_github %}
+{% set github_host = git_proxy_github.host | default('github.com') %}
+[url "git@github.com:"]
+	insteadOf = https://{{ github_host }}/
+{% if github_host != 'github.com' %}
+	insteadOf = git@{{ github_host }}:
+{% endif %}
+[core]
+	sshCommand = python3 /usr/local/lib/git-proxy-ssh.py
+{% endif %}
+{% endif %}

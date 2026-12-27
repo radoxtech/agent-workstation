@@ -302,3 +302,54 @@ def test_export_is_split_and_filtered():
 def test_a_bad_export_is_refused_without_printing_it(line):
     problem = w.export_problem(line, "KEY")
     assert problem and "s3cr3t" not in problem
+
+
+# --- The agent stack ---------------------------------------------------------------------------
+
+STACK = dict(agent="my-agent", agents={"my-agent": {"account": "agent", "llm": {"upstreams": ["openrouter"]}}},
+             agent_accounts=[{"name": "agent", "docker": True}], proxies=["llm-proxy"],
+             upstreams=[{"name": "openrouter", "prefix": "/openrouter/api/v1", "routes": ["chat/completions", "models"]}], upstream="openrouter",
+             models=["maker/model@host"])
+
+
+def test_opencode_uses_only_llm_proxy():
+    config = w.opencode_config(["maker/a@host", "maker/b"], STACK["upstreams"], "openrouter", True)
+    assert config["model"] == "workstation/maker/a@host"
+    settings = config["providers"]["workstation"]["settings"]
+    assert settings == {"baseURL": "http://127.0.0.1:8090/openrouter/api/v1", "apiKey": "{file:/run/secrets/LLM_PROXY_TOKEN}"}
+    # The last match wins in OpenCode, so the order matters.
+    assert [(p["resource"], p["effect"]) for p in config["policies"]] == [("*", "deny"), ("workstation", "allow")]
+    assert list(config["mcp"]["servers"]) == ["fetch"]
+    assert "mcp" not in w.opencode_config(["a"], STACK["upstreams"], "openrouter", False)
+
+
+@pytest.mark.parametrize("routes, base", [
+    (["chat/completions"], "/local"), (["v1/chat/completions", "health"], "/local/v1"), (["*"], "/local")])
+def test_the_base_url_follows_the_routes(routes, base):
+    upstreams = [{"name": "local", "prefix": "/local", "routes": routes}]
+    config = w.opencode_config(["m"], upstreams, "local", False)
+    assert config["providers"]["workstation"]["settings"]["baseURL"] == "http://127.0.0.1:8090" + base
+
+
+@pytest.mark.parametrize("change, message", [
+    ({"upstreams": [{"name": "openrouter", "prefix": "/o", "routes": ["models"]}]}, "ends with chat/completions"),
+    ({"agent": "nobody"}, "is not in agents"),
+    ({"agent_accounts": [{"name": "agent"}]}, "docker: true"),
+    ({"upstream": "other"}, "may not use 'other'"),
+    ({"proxies": []}, "may not use"),
+    ({"models": []}, "at least one model"),
+    ({"models": "maker/model"}, "at least one model"),
+])
+def test_agent_stack_problems(change, message):
+    assert w.agent_stack_problems(**STACK) == []
+    assert message in " ".join(w.agent_stack_problems(**{**STACK, **change}))
+
+
+def test_antigravity_needs_its_own_account():
+    accounts = [{"name": "agent"}, {"name": "app"}]
+    good = dict(agents={"a": {"account": "agent"}, "b": {"account": "app"}}, agent_accounts=accounts,
+                stack_account="agent", url="https://example.com/a.tar.gz", sha256="0" * 64)
+    assert w.antigravity_problems("app", **good) == []
+    assert "another agent" in " ".join(w.antigravity_problems("agent", **good))
+    assert "not in agent_accounts" in " ".join(w.antigravity_problems("x", **good))
+    assert len(w.antigravity_problems("app", **{**good, "url": "http://example.com/a", "sha256": ""})) == 2

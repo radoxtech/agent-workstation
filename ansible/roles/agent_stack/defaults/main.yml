@@ -1,0 +1,26 @@
+---
+# Settings for you to change are in group_vars/workstation/defaults.yml.
+# Not under /etc: rootless Docker sees a copy of /etc from the time it started.
+agent_stack_dir: /var/lib/agent-workstation/stack
+agent_stack_source: "{{ playbook_dir }}/../stack"
+agent_stack_ssh_client: "{{ playbook_dir }}/../apps/git-proxy/src/git_proxy/ssh_client.py"
+agent_stack_account: "{{ agents[agent_stack_agent].account }}"
+agent_stack_git: "{{ 'git-proxy' in proxies and agents[agent_stack_agent].git is defined }}"
+agent_stack_telegram: "{{ 'telegram-proxy' in proxies and agents[agent_stack_agent].telegram is defined }}"
+agent_stack_mounts: >-
+  {{ [vault_grants_dir ~ '/' ~ agent_stack_agent, socket_root ~ '/llm-proxy']
+     + ([socket_root ~ '/git-proxy'] if agent_stack_git else [])
+     + ([socket_root ~ '/telegram-proxy/' ~ agent_stack_agent] if agent_stack_telegram else []) }}
+agent_stack_config: >-
+  {{ agent_stack_models | opencode_config(llm_proxy_upstreams, agent_stack_upstream, agent_stack_fetch_mcp | bool)
+     | to_nice_json }}
+agent_stack_gitconfig: "{{ lookup('ansible.builtin.template', agent_stack_source ~ '/gitconfig.j2') }}"
+# An image is built again when one of its files changes.
+agent_stack_opencode_files: [opencode/Dockerfile, uds-bridge.py]
+agent_stack_fetch_files: [mcp-fetch/Dockerfile, mcp-fetch/requirements.txt]
+agent_stack_opencode_tag: >-
+  {{ (((agent_stack_opencode_files | map('regex_replace', '^', agent_stack_source ~ '/') | list)
+       + [agent_stack_ssh_client]) | map('file_sha256') | join | hash('sha256'))[:16] }}
+agent_stack_fetch_tag: >-
+  {{ (agent_stack_fetch_files | map('regex_replace', '^', agent_stack_source ~ '/')
+      | map('file_sha256') | join | hash('sha256'))[:16] }}

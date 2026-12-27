@@ -121,6 +121,8 @@ The proxies protect your credentials only if agents cannot read the proxies' fil
 | Vault | gives each proxy only the secrets you declared for it, and removes the rest |
 | Accounts | runs every proxy and agent as its own Linux account, without sudo |
 | Rootless Docker | gives agents containers without root on the machine |
+| [An agent](docs/agent.md) | optional: OpenCode in a container, with an MCP server for web pages and no real key |
+| [Antigravity](docs/antigravity.md) | optional: Google's desktop app under its own account, for those who use it |
 | [Network isolation](docs/isolation.md) | optional: key-only SSH, a firewall that keeps agents off your home network, Tailscale |
 
 Network changes can lock you out, so they are **off until you turn them on**, and the
@@ -148,8 +150,10 @@ More in [SECURITY.md](SECURITY.md).
 
 Early. The proxies have automated tests. The Ansible playbook has been tested on clean virtual
 machines with Ubuntu 24.04 on arm64: installation, changes, removal, SSH, firewall and both
-rollbacks. **Not tested yet:** x86_64, newer Ubuntu releases and the Tailscale roles. Try it first
-on a machine you can reinstall. Next: a minimal agent container that uses the proxies.
+rollbacks. The agent in containers has been tested there too, with a scripted stand-in for the
+model. **Not tested yet:** x86_64, newer Ubuntu releases, the Tailscale roles, and Antigravity
+beyond its display and viewer: the real app was never installed. Try it first on a machine you
+can reinstall.
 
 ## Contributing
 

@@ -1,0 +1,9 @@
+---
+# Google's Antigravity app without a screen, under an account of its own.
+- name: Install Antigravity
+  ansible.builtin.include_tasks: install.yml
+  when: antigravity_enabled | bool
+
+- name: Remove Antigravity
+  ansible.builtin.include_tasks: remove.yml
+  when: not antigravity_enabled | bool

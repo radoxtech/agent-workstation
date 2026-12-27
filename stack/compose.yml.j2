@@ -1,0 +1,88 @@
+# Managed by Ansible (role agent_stack). Runs in the rootless Docker of {{ agent_stack_account }}.
+# root in a container is {{ agent_stack_account }} on the workstation, nothing more.
+name: agent-stack
+
+x-common: &common
+  restart: unless-stopped
+  init: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging: {driver: json-file, options: {max-size: 10m, max-file: "3"}}
+
+services:
+  opencode:
+    <<: *common
+    container_name: agent-stack-opencode
+    hostname: agent
+    image: agent-stack/opencode:{{ agent_stack_opencode_tag }}
+    build:
+      context: .
+      dockerfile: opencode/Dockerfile
+      labels: {agent-workstation.stack: opencode}
+    # Enough for apt, npm and pip inside the container.
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    mem_limit: {{ agent_stack_memory }}
+    pids_limit: {{ agent_stack_pids }}
+    environment:
+      BRIDGES: "8090=/run/llm-proxy/llm-proxy.sock{{ ',8092=/run/git-proxy/http.sock' if agent_stack_git else ''
+        }}{{ ',8094=/run/telegram-proxy/bot-api.sock' if agent_stack_telegram else '' }}"
+      # Without this OpenCode falls back to models in its own cloud.
+      OPENCODE_DISABLE_FREE_MODELS: "1"
+      GIT_CONFIG_SYSTEM: /etc/agent/gitconfig
+      GIT_PROXY_SSH_ADDR: /run/git-proxy/ssh.sock
+      GIT_PROXY_TOKEN_FILE: /run/secrets/GIT_PROXY_TOKEN
+    # A change of the settings recreates the container.
+    labels: {agent-workstation.config: "{{ (agent_stack_config ~ agent_stack_gitconfig
+      ~ (agent_stack_mounted.results | map(attribute='stat') | map(attribute='inode', default='') | join(' '))) | hash('sha256') }}"}
+    networks: [tools{{ ', internet' if agent_stack_internet | bool else '' }}]
+    volumes:
+      - {{ agent_stack_workspace }}:/workspace
+      # OpenCode's place for settings that nothing in the workspace overrides.
+      - ./config/opencode:/etc/opencode:ro
+      - opencode-config:/root/.config/opencode
+      - ./config/git:/etc/agent:ro
+      - opencode-share:/root/.local/share/opencode
+      - opencode-state:/root/.local/state/opencode
+      # Only the agent's own local tokens. The real keys stay with the proxies.
+      - {{ vault_grants_dir }}/{{ agent_stack_agent }}:/run/secrets:ro
+      - {{ socket_root }}/llm-proxy:/run/llm-proxy
+{% if agent_stack_git %}
+      - {{ socket_root }}/git-proxy:/run/git-proxy
+{% endif %}
+{% if agent_stack_telegram %}
+      - {{ socket_root }}/telegram-proxy/{{ agent_stack_agent }}:/run/telegram-proxy
+{% endif %}
+{% if agent_stack_fetch_mcp | bool %}
+
+  # Next to the agent, not inside it: it cannot see the workspace or the tokens.
+  mcp-fetch:
+    <<: *common
+    container_name: agent-stack-mcp-fetch
+    image: agent-stack/mcp-fetch:{{ agent_stack_fetch_tag }}
+    build:
+      context: .
+      dockerfile: mcp-fetch/Dockerfile
+      labels: {agent-workstation.stack: mcp-fetch}
+    read_only: true
+    tmpfs: [/tmp]
+    mem_limit: 1g
+    pids_limit: 200
+    healthcheck:
+      test: [CMD, python, -c, "import socket; socket.create_connection(('127.0.0.1', 8000), 3)"]
+      interval: 30s
+      start_period: 30s
+      start_interval: 1s
+    networks: [tools, internet]
+{% endif %}
+
+networks:
+  # No way out: without agent_stack_internet this is the agent's only network.
+  tools: {internal: true}
+{% if agent_stack_internet | bool or agent_stack_fetch_mcp | bool %}
+  internet: {}
+{% endif %}
+
+volumes:
+  opencode-config:
+  opencode-share:
+  opencode-state:

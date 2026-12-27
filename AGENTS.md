@@ -22,6 +22,8 @@ Then propose the smallest change that does it. Most needs are settings, not code
 | `ansible/settings.example.yml` | the settings most people change |
 | `ansible/group_vars/workstation/defaults.yml` | every setting with its default and meaning |
 | `ansible/roles/` | what gets installed on the workstation |
+| `stack/`, `docs/agent.md` | an agent and its MCP server in containers |
+| `docs/antigravity.md` | the optional Antigravity app |
 | `wallet/` | keeping secrets on the user's own computer and handing them to the vault |
 | `docs/isolation.md` | firewall, SSH and Tailscale; read it before touching those roles |
 
@@ -61,6 +63,9 @@ another way instead of quietly weakening it.
 **Let an agent merge or re-run CI.** Settings only: `api_write: true` for the agent, a write
 token, and the repository in `merge_repos` or `retry_repos`. Point out to the user that the
 agent can then merge its own work there.
+
+**Add an MCP server, or use another agent than OpenCode.** Files in `stack/`; `docs/agent.md` says which.
+An MCP server gets a container of its own. If it needs a key, put a proxy in front of the service.
 
 **Drop a part.** Remove it from `proxies`, or use an app on its own without Ansible.
 

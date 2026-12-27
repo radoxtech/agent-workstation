@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Managed by Ansible (role antigravity). Runs a program on a virtual display of its own.
+# Ends, and is started again by systemd, when the display or the program stops.
+set -euo pipefail
+umask 077
+# In the home, because the snap of Firefox may not read other places.
+export XAUTHORITY="$HOME/.Xauthority"
+# Without this cookie no other account can see the display or type into it. It goes through
+# stdin, because every account can read the arguments of a program.
+cookie=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+: > "$XAUTHORITY"
+xauth -q source - <<< "add :0 . $cookie"
+# Xvfb picks a free number, so no other account can block or fake a fixed one.
+mkfifo "$RUNTIME_DIRECTORY/number"
+Xvfb -displayfd 3 -screen 0 {{ antigravity_display_size }}x24 -nolisten tcp -auth "$XAUTHORITY" -noreset \
+    3> "$RUNTIME_DIRECTORY/number" &
+read -r -t 20 number < "$RUNTIME_DIRECTORY/number"
+export DISPLAY=":$number"
+xauth -q source - <<< "add $DISPLAY . $cookie"
+echo "$DISPLAY" > "$RUNTIME_DIRECTORY/display"
+# The account's own session bus, as after a login at a screen.
+XDG_RUNTIME_DIR="/run/user/$(id -u)"
+export XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+openbox &
+"$@" &
+wait -n || true
+echo "the display or the program stopped" >&2
+exit 1

@@ -351,9 +351,97 @@ def settings_problems(agents, agent_accounts, proxies, vault_secrets, github_ssh
     return problems
 
 
+# --- The agent stack ------------------------------------------------------------------------
+
+
+CHAT = "chat/completions"
+
+
+def _chat_route(upstream):
+    """The route for chat, such as v1/chat/completions; "" if every route is allowed, None if it is missing."""
+    routes = upstream.get("routes") or []
+    return next((r for r in routes if r == CHAT or r.endswith("/" + CHAT)), "" if "*" in routes else None)
+
+
+def opencode_config(models, upstreams, upstream, fetch_mcp):
+    """OpenCode's settings: the models of one llm-proxy upstream and the MCP server."""
+    spec = next(u for u in upstreams if u["name"] == upstream)
+    base = spec["prefix"] + "/" + (_chat_route(spec) or CHAT)[:-len(CHAT)]
+    config = {
+        "$schema": "https://opencode.ai/config.json",
+        # Images are pinned; the playbook updates them.
+        "update": "disable",
+        "share": "disabled",
+        "model": f"workstation/{models[0]}",
+        "providers": {
+            # A name of its own: one from OpenCode's catalog would add that provider's whole list.
+            "workstation": {
+                "name": f"{upstream} (llm-proxy)",
+                "package": "@opencode/ai/providers/openai-compatible",
+                "settings": {"baseURL": f"http://127.0.0.1:8090{base.rstrip('/')}",
+                             "apiKey": "{file:/run/secrets/LLM_PROXY_TOKEN}"},
+                "models": {model: {} for model in models},
+            }},
+        # Nothing but llm-proxy: OpenCode also knows other providers, some of them free.
+        "policies": [{"action": "provider.use", "resource": "*", "effect": "deny"},
+                     {"action": "provider.use", "resource": "workstation", "effect": "allow"}],
+    }
+    if fetch_mcp:
+        # Without "codemode" the model calls the tool directly instead of writing JavaScript for it.
+        config["mcp"] = {"servers": {"fetch": {"type": "remote", "url": "http://mcp-fetch:8000/mcp",
+                                               "oauth": False, "codemode": False}}}
+        # One tool for reading pages, so the model does not have to choose.
+        config["permissions"] = [{"action": "webfetch", "resource": "*", "effect": "deny"}]
+        config["websearch"] = False
+    return config
+
+
+def file_sha256(path):
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def stack_file(name, source):
+    return {"src": f"{source}/{name}", "dest": name}
+
+
+def agent_stack_problems(agent, agents, agent_accounts, proxies, upstreams, upstream, models):
+    """Everything wrong with the agent_stack_* settings. Run settings_problems first."""
+    spec = (agents or {}).get(agent)
+    if spec is None:
+        return [f"agent_stack_agent: {agent!r} is not in agents"]
+    problems = []
+    if not any(a["name"] == spec["account"] and a.get("docker") for a in agent_accounts):
+        problems.append(f"agent_stack_agent: the account {spec['account']!r} needs docker: true in agent_accounts")
+    allowed = (spec.get("llm") or {}).get("upstreams") or []
+    if "llm-proxy" not in proxies or upstream not in allowed or upstream not in [u["name"] for u in upstreams]:
+        problems.append(f"agent_stack_upstream: {agent} may not use {upstream!r} (llm.upstreams: "
+                        f"{', '.join(allowed) or 'none'})")
+    elif next(_chat_route(u) for u in upstreams if u["name"] == upstream) is None:
+        problems.append(f"agent_stack_upstream: OpenCode needs a route of {upstream} that ends with {CHAT}")
+    if not isinstance(models, list) or not models or not all(isinstance(m, str) and m.strip() for m in models):
+        problems.append("agent_stack_models: list at least one model, as the upstream calls it")
+    return problems
+
+
+def antigravity_problems(account, agents, agent_accounts, stack_account, url, sha256):
+    """Everything wrong with the antigravity_* settings."""
+    problems = []
+    if account not in [a["name"] for a in agent_accounts]:
+        problems.append(f"antigravity_account: {account!r} is not in agent_accounts")
+    if account == stack_account or len([n for n, s in agents.items() if s["account"] == account]) > 1:
+        problems.append(f"antigravity_account: {account!r} is used by another agent, which could read the Google session")
+    if not re.fullmatch(r"https://\S+", str(url)):
+        problems.append("antigravity_url: the https address of the Linux archive (tar.gz)")
+    if not _SHA256.fullmatch(str(sha256)):
+        problems.append("antigravity_sha256: the SHA-256 of that archive, 64 characters")
+    return problems
+
+
 class FilterModule:
     def filters(self):
         return {f.__name__: f for f in (
             client_tokens, client_token_prefix, vault_grant_list, vault_grant_dirs, vault_grant_paths, client_hashes,
             export_entries, export_names, export_problem,
-            llm_proxy_config, git_proxy_config, telegram_proxy_config, settings_problems)}
+            llm_proxy_config, git_proxy_config, telegram_proxy_config, settings_problems,
+            opencode_config, file_sha256, stack_file, agent_stack_problems, antigravity_problems)}
