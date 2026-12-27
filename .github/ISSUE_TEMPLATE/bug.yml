@@ -1,0 +1,52 @@
+name: Something does not work
+description: A proxy, the playbook, the wallet or the docs behave differently than described
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Found a way around a check, or a leaked credential?** Do not report it here. Use
+        **Report a vulnerability** in the *Security* tab.
+
+        Remove tokens, chat ids, host names and addresses from everything you paste.
+  - type: dropdown
+    id: part
+    attributes:
+      label: Which part?
+      options:
+        - llm-proxy
+        - git-proxy
+        - telegram-proxy
+        - Ansible playbook
+        - Wallet
+        - Agent in containers
+        - Antigravity
+        - Network isolation
+        - Documentation
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we see it too?
+      description: The command, the relevant settings and the error message.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Where does it run?
+      placeholder: Ubuntu 24.04, x86_64, rented VM
+    validations:
+      required: true
+  - type: input
+    id: commit
+    attributes:
+      label: Which commit?
+      description: The output of `git rev-parse --short HEAD`

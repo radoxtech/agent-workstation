@@ -1,0 +1,26 @@
+name: Idea
+description: Something the foundation should support for everybody
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This repository is a starting point that people adapt to their own setup. An idea fits
+        here when many of them would need it.
+  - type: textarea
+    id: need
+    attributes:
+      label: What do you need to do, and what stops you today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What could it look like?
+  - type: textarea
+    id: risk
+    attributes:
+      label: What would an agent be able to do that it cannot do now?
+      description: Write "nothing" if it does not change what agents may do.
+    validations:
+      required: true

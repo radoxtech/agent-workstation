@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a vulnerability
+    url: https://github.com/radoxtech/agent-workstation/security/advisories/new
+    about: Privately, for a way around a check or a leaked credential
