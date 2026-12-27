@@ -1,0 +1,51 @@
+---
+# Used by ssh_hardening and firewall: stop before a change that would cut off
+# the connection this run uses. Sets remote_access_sources, remote_access_local
+# and remote_access_connection ([client address, client port, server address, server port]).
+- name: Collect the addresses that may connect over SSH
+  ansible.builtin.set_fact:
+    remote_access_sources: >-
+      {{ (ssh_allowed_sources | map('string') | list)
+         + (['100.64.0.0/10', 'fd7a:115c:a1e0::/48'] if tailscale_enabled | bool else []) }}
+    remote_access_local: "{{ ansible_connection | default('ssh') in ['local', 'ansible.builtin.local'] }}"
+    remote_access_connection: []
+
+- name: Check the list of allowed addresses
+  ansible.builtin.assert:
+    that:
+      - remote_access_sources | length > 0
+      - remote_access_sources | invalid_networks | length == 0
+    fail_msg: >-
+      {{ 'Nobody could connect over SSH: ssh_allowed_sources is empty and tailscale_enabled is false.'
+         if remote_access_sources | length == 0 else
+         'ssh_allowed_sources needs addresses or CIDR ranges without host bits (192.0.2.0/24, not 192.0.2.7/24). Wrong: '
+         ~ (remote_access_sources | invalid_networks | join(', ')) }}
+    quiet: true
+
+- name: Check that this SSH connection stays allowed
+  when: not (remote_access_local | bool)
+  block:
+    - name: Read where this SSH connection comes from
+      ansible.builtin.command: printenv SSH_CONNECTION
+      become: false  # sudo removes the variable
+      register: remote_access_env
+      changed_when: false
+      check_mode: false
+      failed_when: false
+
+    - name: Remember the connection
+      ansible.builtin.set_fact:
+        remote_access_connection: "{{ (remote_access_env.stdout | default('')).split() }}"
+
+    - name: Refuse to lock out this connection
+      ansible.builtin.assert:
+        that:
+          - remote_access_connection | length == 4
+          - remote_access_connection[0] | address_allowed(remote_access_sources)
+        fail_msg: >-
+          {{ 'Cannot tell which address this SSH connection comes from, so nothing was changed.'
+             if remote_access_connection | length != 4 else
+             'You are connected from ' ~ remote_access_connection[0] ~ ', which would no longer be allowed ('
+             ~ remote_access_sources | join(', ') ~ '). Nothing was changed. Add the address to ssh_allowed_sources, '
+             ~ 'or set ansible_host to the Tailscale address of the workstation.' }}
+        quiet: true

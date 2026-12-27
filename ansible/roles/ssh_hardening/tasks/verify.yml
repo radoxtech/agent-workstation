@@ -1,0 +1,31 @@
+---
+- name: Read the settings in effect
+  ansible.builtin.command:
+    argv:
+      - /usr/sbin/sshd
+      - -T
+      - -C
+      - "user={{ ssh_hardening_admin }},host=localhost,addr={{ remote_access_connection[0] | default('127.0.0.1') }}"
+  register: ssh_hardening_effective
+  changed_when: false
+  check_mode: false
+
+- name: Check that only keys and only the admin account are accepted
+  ansible.builtin.assert:
+    that:
+      - "'pubkeyauthentication yes' in ssh_hardening_options"
+      - "'passwordauthentication no' in ssh_hardening_options"
+      - "'kbdinteractiveauthentication no' in ssh_hardening_options"
+      - "'permitrootlogin no' in ssh_hardening_options"
+      - ssh_hardening_seen_users | symmetric_difference(ssh_hardening_allow_users) | length == 0
+    fail_msg: >-
+      Other settings in /etc/ssh/sshd_config or /etc/ssh/sshd_config.d override
+      {{ ssh_hardening_file }} or allow more accounts
+      (AllowUsers in effect: {{ ssh_hardening_seen_users | join(' ') | default('none', true) }}). Remove them and run again.
+      If this run changed the file, the change is rolled back within 3 minutes.
+    quiet: true
+  vars:
+    # Newer OpenSSH versions print the option names in mixed case.
+    ssh_hardening_options: "{{ ssh_hardening_effective.stdout | lower | split('\n') }}"
+    ssh_hardening_seen_users: >-
+      {{ ssh_hardening_effective.stdout | regex_findall('(?mi)^allowusers (.+)$') | join(' ') | split }}

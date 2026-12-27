@@ -1,0 +1,46 @@
+---
+# Order matters: the network is closed before anything can run agent code.
+- name: Set up the agent workstation
+  hosts: workstation
+  become: true
+  pre_tasks:
+    - name: Check the operating system
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['distribution'] == 'Ubuntu'
+          - ansible_facts['distribution_version'] is version('24.04', '>=')
+          - ansible_facts['architecture'] in ['x86_64', 'aarch64']
+        fail_msg: This playbook supports Ubuntu 24.04 or newer on x86_64 and aarch64.
+        quiet: true
+
+    - name: Check the settings before anything is changed
+      ansible.builtin.include_role:
+        name: vault
+        tasks_from: validate
+
+    # A running proxy keeps its credentials and clients in memory, whatever the vault says.
+    - name: Stop proxies that are no longer in "proxies"
+      ansible.builtin.include_role:
+        name: proxy_service
+        tasks_from: remove
+      vars:
+        proxy_service_name: "{{ removed_proxy }}"
+      loop: "{{ ['llm-proxy', 'git-proxy', 'telegram-proxy'] | difference(proxies) }}"
+      loop_control:
+        loop_var: removed_proxy
+  roles:
+    - role: base
+    - role: tailscale
+      when: tailscale_enabled | bool
+    - role: ssh_hardening
+      when: ssh_hardening_enabled | bool
+    - role: firewall
+      when: firewall_enabled | bool
+    - role: rootless_docker
+    - role: vault
+    - role: llm_proxy
+      when: "'llm-proxy' in proxies"
+    - role: git_proxy
+      when: "'git-proxy' in proxies"
+    - role: telegram_proxy
+      when: "'telegram-proxy' in proxies"

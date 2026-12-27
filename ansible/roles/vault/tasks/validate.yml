@@ -1,0 +1,20 @@
+---
+# Runs in pre_tasks of the playbook, before anything is changed.
+# The clean-up in this role compares paths as text: with "/srv/vault/" it would delete
+# every grant it has just made.
+- name: Check the paths of the vault and the sockets
+  ansible.builtin.assert:
+    that: item is match('^(/[A-Za-z0-9_][A-Za-z0-9_.-]*)+$')
+    fail_msg: "{{ item }}: use an absolute path without a trailing slash, '//' or '..'"
+    quiet: true
+  loop: ["{{ vault_root }}", "{{ vault_store_dir }}", "{{ vault_grants_dir }}", "{{ socket_root }}"]
+
+- name: Check the settings of agents, proxies and secrets
+  ansible.builtin.assert:
+    that: vault_problems | length == 0
+    fail_msg: "{{ ['Fix your settings:'] + vault_problems }}"
+    quiet: true
+  vars:
+    vault_problems: >-
+      {{ agents | settings_problems(agent_accounts, proxies, vault_secrets, vault_github_ssh_key,
+                                    llm_proxy_upstreams, git_proxy_gitlab, git_proxy_github, telegram_proxy_bots) }}

@@ -1,0 +1,50 @@
+---
+- name: Check the settings
+  ansible.builtin.assert:
+    that:
+      - tailscale_tag is match('^tag:[a-zA-Z][a-zA-Z0-9-]*$')
+      - tailscale_acl_workstation_ports | length > 0
+      - tailscale_acl_workstation_ports | map('string') | reject('match', '^[0-9]+$') | length == 0
+      - tailscale_acl_workstation_allow | reject('match', '^[^*\s]+:[0-9]+$') | length == 0
+      - tailscale_acl_protected | reject('match', '^[0-9.]+$') | length == 0
+    fail_msg: >-
+      tailscale_tag must look like tag:workstation, tailscale_acl_workstation_ports needs at least one
+      port number, tailscale_acl_workstation_allow needs entries like 100.64.0.10:8080, and
+      tailscale_acl_protected needs IPv4 addresses.
+    quiet: true
+
+- name: Render the policy
+  ansible.builtin.set_fact:
+    tailscale_acl_policy: "{{ lookup('ansible.builtin.template', 'policy.hujson.j2') }}"
+
+# Private, because policies contain your login and addresses.
+- name: Create the build directory
+  ansible.builtin.file:
+    path: "{{ tailscale_acl_build_dir }}"
+    state: directory
+    mode: '0700'
+
+- name: Write the policy
+  ansible.builtin.copy:
+    dest: "{{ tailscale_acl_build_dir }}/tailscale-policy.hujson"
+    content: "{{ tailscale_acl_policy }}"
+    mode: '0600'
+
+- name: Explain what is possible without an API key
+  ansible.builtin.debug:
+    msg: >-
+      TAILSCALE_API_KEY is not set, so nothing was checked or changed. The policy is in
+      {{ tailscale_acl_build_dir | realpath }}/tailscale-policy.hujson. It replaces the WHOLE policy of your tailnet:
+      compare it with yours before you paste it into https://login.tailscale.com/admin/acls/file
+  when: tailscale_acl_api_key | length == 0
+
+- name: Refuse to apply without an API key
+  ansible.builtin.assert:
+    that: tailscale_acl_api_key | length > 0
+    fail_msg: tailscale_acl_apply needs TAILSCALE_API_KEY in the environment.
+    quiet: true
+  when: tailscale_acl_apply | bool
+
+- name: Check, compare and apply through the API
+  ansible.builtin.include_tasks: api.yml
+  when: tailscale_acl_api_key | length > 0

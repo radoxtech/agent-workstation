@@ -1,0 +1,7 @@
+---
+# Fingerprint of Docker's apt signing key, published at
+# https://docs.docker.com/engine/install/ubuntu/
+rootless_docker_apt_key_fingerprint: 9DC858229FC7DD38854AE2D88D81803C0EBFCD88
+
+rootless_docker_accounts: >-
+  {{ agent_accounts | selectattr('docker', 'defined') | selectattr('docker') | map(attribute='name') | list }}

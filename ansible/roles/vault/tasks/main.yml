@@ -1,0 +1,188 @@
+---
+# Secrets on the workstation:
+#   store/<NAME>              0600 root     master copies, only root reads them
+#   grants/<service>/<NAME>   0400 owner    what one proxy or one agent may read
+# Nothing hands out secrets at run time. Each account gets exactly the files
+# declared for it, and everything else below grants/ is removed.
+- name: Create the vault directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: "{{ vault_root }}", mode: '0755'}
+    - {path: "{{ vault_store_dir }}", mode: '0700'}
+    - {path: "{{ vault_grants_dir }}", mode: '0755'}
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Copy secrets from the controller's wallet
+  ansible.builtin.include_tasks: sync.yml
+  when: vault_sync | bool
+
+# --- GitHub ------------------------------------------------------------------------
+- name: Look for the store
+  ansible.builtin.stat:
+    path: "{{ vault_store_dir }}"
+  register: vault_store
+
+# No passphrase: nobody is there to type it. Only git-proxy can read the key.
+# On a first --check the directory is not there and the module would fail.
+- name: Generate the GitHub SSH key
+  community.crypto.openssh_keypair:
+    path: "{{ vault_store_dir }}/{{ vault_github_ssh_key }}"
+    type: ed25519
+    comment: agent-workstation
+    owner: root
+    group: root
+    mode: '0600'
+    regenerate: never  # a new key would have to be added to GitHub again
+  register: vault_github_key
+  when: vault_github_ssh_key | length > 0 and vault_store.stat.exists
+
+- name: Show the public key to add to GitHub
+  ansible.builtin.debug:
+    msg:
+      - "Add this public key to GitHub (once), as a deploy key or to the agents' own account:"
+      - "{{ vault_github_key.public_key | default('(generated in a real run)', true) }}"
+  when: vault_github_ssh_key | length > 0
+
+- name: Pin GitHub's SSH host key
+  when: "'git-proxy' in proxies and git_proxy_github | length > 0"
+  block:
+    # The proxy's account must be able to read the file, whatever root's umask is.
+    - name: Make sure the system-wide known_hosts file exists
+      ansible.builtin.file:
+        path: /etc/ssh/ssh_known_hosts
+        state: touch
+        owner: root
+        group: root
+        mode: '0644'
+        access_time: preserve
+        modification_time: preserve
+
+    # Without it, ssh has nothing to compare the server's key with.
+    - name: Add GitHub's ed25519 host key
+      ansible.builtin.known_hosts:
+        path: /etc/ssh/ssh_known_hosts
+        name: github.com
+        key: "github.com {{ vault_github_host_key }}"
+
+# --- Local tokens of the agents --------------------------------------------------------
+# Made here and never sent to the controller: they open nothing outside this machine.
+- name: Generate a local token for every agent and proxy
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      umask 077
+      token=$(openssl rand -hex 32)
+      printf '%s%s' "$PREFIX" "$token" > "$TOKEN_FILE.new"
+      mv -f "$TOKEN_FILE.new" "$TOKEN_FILE"
+    creates: "{{ vault_store_dir }}/{{ item.src }}"
+  environment:
+    PREFIX: "{{ item.proxy | client_token_prefix }}"
+    TOKEN_FILE: "{{ vault_store_dir }}/{{ item.src }}"
+  loop: "{{ agents | client_tokens(proxies) }}"
+  loop_control:
+    label: "{{ item.agent }}: {{ item.proxy }}"
+
+- name: Read the SHA-256 of every local token
+  ansible.builtin.stat:
+    path: "{{ vault_store_dir }}/{{ item.src }}"
+    checksum_algorithm: sha256
+  loop: "{{ agents | client_tokens(proxies) }}"
+  loop_control:
+    label: "{{ item.agent }}: {{ item.proxy }}"
+  register: vault_token_files
+
+- name: Remember the hashes for the configs of the proxies
+  ansible.builtin.set_fact:
+    vault_client_hashes: "{{ vault_token_files.results | client_hashes(ansible_check_mode) }}"
+
+# An agent that is added again later must not get its old token back.
+- name: Find all local tokens in the store
+  ansible.builtin.find:
+    paths: "{{ vault_store_dir }}"
+    patterns: client-*
+    hidden: true
+  register: vault_store_tokens
+
+- name: Remove local tokens that are no longer used
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: >-
+    {{ vault_store_tokens.files | map(attribute='path')
+       | difference(agents | client_tokens(proxies) | map(attribute='src')
+                    | map('regex_replace', '^', vault_store_dir ~ '/') | list) }}
+
+# --- Grants -------------------------------------------------------------------------------
+# Root owns the directories, so an account can read its files but not replace them.
+- name: Create one grant directory per proxy and agent
+  ansible.builtin.file:
+    path: "{{ vault_grants_dir }}/{{ item.service }}"
+    state: directory
+    owner: root
+    group: "{{ item.owner }}"
+    mode: '0750'
+  loop: "{{ agents | vault_grant_list(vault_secrets, proxies) | vault_grant_dirs }}"
+  loop_control:
+    label: "{{ item.service }}"
+  register: vault_grant_directories
+
+- name: Check which declared secrets are in the store
+  ansible.builtin.stat:
+    path: "{{ vault_store_dir }}/{{ item.src }}"
+    get_checksum: false
+  loop: "{{ agents | vault_grant_list(vault_secrets, proxies) }}"
+  loop_control:
+    label: "{{ item.service }}/{{ item.dest }}"
+  register: vault_sources
+
+- name: Give every proxy and agent its secrets
+  ansible.builtin.copy:
+    src: "{{ vault_store_dir }}/{{ item.item.src }}"
+    dest: "{{ vault_grants_dir }}/{{ item.item.service }}/{{ item.item.dest }}"
+    remote_src: true
+    owner: "{{ item.item.owner }}"
+    group: "{{ item.item.owner }}"
+    mode: '0400'
+  loop: "{{ vault_sources.results }}"
+  loop_control:
+    label: "{{ item.item.service }}/{{ item.item.dest }}"
+  # --check has not created a new directory, and copy fails without one.
+  when:
+    - item.stat.exists
+    - not ansible_check_mode or item.item.service not in vault_new_directories
+  vars:
+    vault_new_directories: "{{ vault_grant_directories.results | selectattr('changed') | map(attribute='item.service') | list }}"
+  diff: false  # --diff would print the secrets
+
+- name: List everything in the grant directories
+  ansible.builtin.find:
+    paths: "{{ vault_grants_dir }}"
+    recurse: true
+    depth: 2
+    file_type: any
+    hidden: true
+  register: vault_grant_files
+
+- name: Remove grants that are no longer declared
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: >-
+    {{ vault_grant_files.files | map(attribute='path')
+       | difference(agents | vault_grant_list(vault_secrets, proxies) | vault_grant_paths(vault_grants_dir)) }}
+
+# Not a failure: a proxy starts without a key and answers 503 for that upstream only.
+- name: Warn about secrets that are not in the store yet
+  ansible.builtin.debug:
+    msg: >-
+      Not in the store yet: {{ vault_missing | join(', ') }}. Add them to your wallet and to
+      its export list, then run the playbook with -e vault_sync=true (see wallet/README.md).
+  vars:
+    vault_missing: "{{ vault_sources.results | rejectattr('stat.exists') | map(attribute='item.src') | unique | list }}"
+  when: vault_missing | length > 0

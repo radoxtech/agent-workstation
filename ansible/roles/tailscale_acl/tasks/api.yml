@@ -1,0 +1,105 @@
+---
+# no_log hides the API key, and with it every error. So the requests never fail
+# by themselves; the task after each one checks the answer and says what went wrong.
+- name: Check the policy and run its tests at Tailscale
+  ansible.builtin.uri:
+    url: "{{ tailscale_acl_api }}/validate"
+    method: POST
+    headers:
+      Authorization: "Bearer {{ tailscale_acl_api_key }}"
+      Content-Type: application/hujson
+    body: "{{ tailscale_acl_policy }}"
+    body_format: raw
+    return_content: true
+  register: tailscale_acl_validation
+  check_mode: false  # changes nothing
+  failed_when: false
+  no_log: true
+
+# A policy with errors is answered with status 200 and a message.
+- name: Stop when the policy is not valid
+  ansible.builtin.assert:
+    that:
+      - tailscale_acl_validation.status == 200
+      - (tailscale_acl_validation.json | default({}, true)).message is not defined
+    fail_msg: >-
+      Tailscale did not accept the policy (HTTP {{ tailscale_acl_validation.status }}):
+      {{ tailscale_acl_validation.content | default('no answer', true) }}
+    success_msg: The policy is valid and its tests pass.
+
+- name: Download the policy in force
+  ansible.builtin.uri:
+    url: "{{ tailscale_acl_api }}"
+    headers:
+      Authorization: "Bearer {{ tailscale_acl_api_key }}"
+      Accept: application/hujson
+    return_content: true
+  register: tailscale_acl_current
+  check_mode: false  # changes nothing
+  failed_when: false
+  no_log: true
+
+# The ETag makes sure that exactly the policy shown below is replaced.
+- name: Stop when the policy in force cannot be read
+  ansible.builtin.assert:
+    that:
+      - tailscale_acl_current.status == 200
+      - tailscale_acl_current.content | default('') | trim | length > 0
+      - tailscale_acl_current.etag | default('') | length > 0
+    fail_msg: "Could not download the policy in force (HTTP {{ tailscale_acl_current.status }}). Nothing was changed."
+    quiet: true
+
+- name: Compare the policies
+  ansible.builtin.set_fact:
+    tailscale_acl_diff: "{{ tailscale_acl_current.content | unified_diff(tailscale_acl_policy) }}"
+
+- name: Show the difference
+  ansible.builtin.debug:
+    msg: "{{ tailscale_acl_diff or 'The policy in force is already this one.' }}"
+
+- name: Say how to apply
+  ansible.builtin.debug:
+    msg: >-
+      Nothing was changed. Applying replaces the WHOLE policy: every line with "-" above is lost, also rules
+      for other devices, users, exit nodes, subnet routes and Tailscale SSH. To replace it: -e tailscale_acl_apply=true
+      (without --check)
+  when:
+    - tailscale_acl_diff | length > 0
+    - ansible_check_mode or not (tailscale_acl_apply | bool)
+
+- name: Replace the whole policy
+  when:
+    - tailscale_acl_diff | length > 0
+    - tailscale_acl_apply | bool
+    - not ansible_check_mode
+  block:
+    - name: Back up the policy in force
+      ansible.builtin.copy:
+        dest: "{{ tailscale_acl_build_dir }}/tailscale-policy.backup-{{ now(utc=true).strftime('%Y%m%dT%H%M%SZ') }}.hujson"
+        content: "{{ tailscale_acl_current.content }}"
+        mode: '0600'
+      register: tailscale_acl_backup
+
+    - name: Upload the new policy
+      ansible.builtin.uri:
+        url: "{{ tailscale_acl_api }}"
+        method: POST
+        headers:
+          Authorization: "Bearer {{ tailscale_acl_api_key }}"
+          Content-Type: application/hujson
+          If-Match: "{{ tailscale_acl_current.etag }}"
+        body: "{{ tailscale_acl_policy }}"
+        body_format: raw
+        return_content: true
+      register: tailscale_acl_upload
+      changed_when: tailscale_acl_upload.status == 200
+      failed_when: false
+      no_log: true
+
+    - name: Check the answer
+      ansible.builtin.assert:
+        that: tailscale_acl_upload.status == 200
+        fail_msg: >-
+          The policy was not replaced (HTTP {{ tailscale_acl_upload.status }}; 412 means that somebody changed it
+          in the meantime): {{ tailscale_acl_upload.content | default('no answer', true) }}
+        success_msg: "The policy was replaced. The previous one is in {{ tailscale_acl_backup.dest | realpath }}"

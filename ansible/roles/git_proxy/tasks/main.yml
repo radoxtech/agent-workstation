@@ -1,0 +1,29 @@
+---
+- name: Check the git-proxy settings
+  ansible.builtin.assert:
+    that: git_proxy_gitlab | length > 0 or git_proxy_github | length > 0
+    fail_msg: git_proxy_gitlab and git_proxy_github are both empty. Fill in one, or remove git-proxy from "proxies".
+    quiet: true
+
+- name: Install and run git-proxy
+  ansible.builtin.include_role:
+    name: proxy_service
+  vars:
+    proxy_service_name: git-proxy
+    proxy_service_description: git for agents without giving them a credential
+    # git-proxy runs ssh for GitHub, and ssh wants a home.
+    proxy_service_state_dir: git-proxy
+    proxy_service_sockets:
+      - "{{ socket_root }}/git-proxy/http.sock"
+      - "{{ socket_root }}/git-proxy/ssh.sock"
+    proxy_service_config: >-
+      {{ git_proxy_gitlab | git_proxy_config(git_proxy_github, agents, vault_client_hashes,
+         git_proxy_http_port, git_proxy_ssh_port, socket_root ~ '/git-proxy', vault_grants_dir ~ '/git-proxy') }}
+
+- name: Put git-proxy-ssh on the PATH of every account
+  ansible.builtin.file:
+    src: /opt/git-proxy/.venv/bin/git-proxy-ssh
+    dest: /usr/local/bin/git-proxy-ssh
+    state: link
+    # In --check on a new machine the target is not there yet.
+    force: "{{ ansible_check_mode }}"

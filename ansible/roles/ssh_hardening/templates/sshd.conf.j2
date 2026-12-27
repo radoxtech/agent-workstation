@@ -1,0 +1,9 @@
+# Managed by Ansible (role ssh_hardening).
+PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+# A forwarded agent would lend your keys to whatever runs on this machine.
+AllowAgentForwarding no
+X11Forwarding no
+AllowUsers {{ ssh_hardening_allow_users | join(' ') }}

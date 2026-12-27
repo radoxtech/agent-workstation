@@ -1,0 +1,66 @@
+---
+# Copy to group_vars/workstation/settings.local.yml (ignored by git) and edit.
+# All settings and their defaults: group_vars/workstation/defaults.yml
+# Only names of secrets belong here, never their values.
+
+agents:
+  my-agent:
+    account: agent
+    llm:
+      upstreams: [openrouter]
+    # You decide what each agent may do. Everything left out is off.
+    git:
+      push: true          # push branches; without it, fetch only
+      api: true           # read CI, merge requests and pull requests
+      api_create: true    # open merge and pull requests, and comment on them
+      # api_write: true   # also close, review, merge and re-run CI; merging and
+      #                   # re-running only in the repositories you list below
+    telegram:
+      bots:
+        alerts:
+          methods: [getMe, sendMessage]
+          chats: [-1001234567890]
+
+llm_proxy_upstreams:
+  - name: openrouter
+    prefix: /openrouter/api/v1
+    base_url: https://openrouter.ai/api/v1
+    key: OPENROUTER_API_KEY
+    pin_models: [z-ai/glm-5.3-flash]
+    routes: [chat/completions, models]
+
+git_proxy_gitlab:
+  base_url: https://gitlab.com
+  groups: [acme]
+  token: GITLAB_AGENT_TOKEN
+  api_token: GITLAB_READ_API_TOKEN
+  api_create_token: GITLAB_MR_CREATE_TOKEN
+
+git_proxy_github:
+  host: github.com
+  repos: [example-org/webapp]
+  key: GITHUB_AGENT_SSH_KEY
+  known_hosts: /etc/ssh/ssh_known_hosts
+  api_token: GITHUB_READ_API_TOKEN
+  api_create_token: GITHUB_PR_CREATE_TOKEN
+  # For agents with api_write:
+  # api_write_token: GITHUB_WRITE_TOKEN   # list it in vault_secrets too
+  # merge_repos: [example-org/webapp]     # where they may merge and approve
+  # retry_repos: [example-org/webapp]     # where they may re-run CI
+
+telegram_proxy_bots:
+  alerts: TELEGRAM_BOT_ALERTS
+
+# Generated on the workstation; the run prints the public key to add to GitHub.
+vault_github_ssh_key: GITHUB_AGENT_SSH_KEY
+
+vault_secrets:
+  llm-proxy: [OPENROUTER_API_KEY]
+  git-proxy:
+    - GITLAB_AGENT_TOKEN
+    - GITLAB_READ_API_TOKEN
+    - GITLAB_MR_CREATE_TOKEN
+    - GITHUB_AGENT_SSH_KEY
+    - GITHUB_READ_API_TOKEN
+    - GITHUB_PR_CREATE_TOKEN
+  telegram-proxy: [TELEGRAM_BOT_ALERTS]

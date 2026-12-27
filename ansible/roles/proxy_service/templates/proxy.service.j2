@@ -1,0 +1,52 @@
+# Managed by Ansible.
+[Unit]
+Description={{ proxy_service_name }}: {{ proxy_service_description }}
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User={{ proxy_service_name }}
+Group={{ proxy_service_name }}
+WorkingDirectory=/opt/{{ proxy_service_name }}
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment={{ proxy_service_name | upper | replace('-', '_') }}_CONFIG=/etc/{{ proxy_service_name }}/config.json
+{% if proxy_service_state_dir %}
+Environment=HOME=/var/lib/{{ proxy_service_state_dir }}
+StateDirectory={{ proxy_service_state_dir }}
+StateDirectoryMode=0750
+{% endif %}
+ExecStart=/opt/{{ proxy_service_name }}/.venv/bin/{{ proxy_service_name }}
+Restart=always
+RestartSec=5
+
+# Everything else is read-only for the service.
+ReadWritePaths={{ proxy_service_socket_dir }}
+UMask=0077
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+ProcSubset=pid
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

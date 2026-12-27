@@ -1,0 +1,77 @@
+---
+# Every step after "Arm the rollback" may fail or lose the connection: the
+# workstation then restores the previous file by itself.
+- name: Create a directory for the previous settings
+  ansible.builtin.file:
+    path: /run/agent-workstation
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
+- name: Keep the previous settings
+  ansible.builtin.shell: |
+    set -eu
+    rm -f /run/agent-workstation/sshd.previous
+    if [ -e {{ ssh_hardening_file | quote }} ]; then
+      cp -p {{ ssh_hardening_file | quote }} /run/agent-workstation/sshd.previous
+    fi
+  changed_when: false
+
+- name: Arm the rollback
+  ansible.builtin.command:
+    argv:
+      - systemd-run
+      - --collect
+      - "--unit={{ ssh_hardening_rollback_unit }}"
+      - --on-active=180
+      - --timer-property=AccuracySec=1s
+      - /bin/sh
+      - -c
+      - "{{ ssh_hardening_restore }}; systemctl try-reload-or-restart ssh.service"
+  changed_when: true
+
+# The 00- prefix matters: sshd keeps the first value it reads, and other files
+# in this directory (cloud-init, the installer) may allow passwords.
+- name: Write the SSH settings
+  ansible.builtin.template:
+    src: sshd.conf.j2
+    dest: "{{ ssh_hardening_file }}"
+    owner: root
+    group: root
+    mode: '0644'
+    validate: /usr/sbin/sshd -t -f %s
+
+- name: Check the complete configuration
+  ansible.builtin.command: /usr/sbin/sshd -t
+  changed_when: false
+
+- name: Check the settings that will be in effect
+  ansible.builtin.include_tasks: verify.yml
+
+# Not a handler: the new settings must be proven while the rollback is armed.
+# "try": with socket activation sshd may not be running, and then reads the new file at its start.
+# Only while the rollback is armed: if this run was held up for so long that the timer has
+# already run, nothing would undo a mistake, so the previous file is put back here.
+- name: Load the SSH settings
+  ansible.builtin.shell: |
+    systemctl is-active --quiet {{ ssh_hardening_rollback_unit | quote }}.timer || {
+      {{ ssh_hardening_restore }}
+      echo "The rollback has already run. The previous SSH settings are back; run again." >&2; exit 1; }
+    systemctl try-reload-or-restart ssh.service
+  changed_when: true
+
+- name: Prove that a new SSH connection works
+  ansible.builtin.include_role:
+    name: base
+    tasks_from: prove_new_ssh
+  when: not (remote_access_local | bool)
+
+# Fails when the timer has already run, that is, when the proof came too late.
+- name: Cancel the rollback
+  ansible.builtin.command:
+    argv: [systemctl, stop, "{{ ssh_hardening_rollback_unit }}.timer"]
+  changed_when: false
+
+- name: Check that the settings are still there
+  ansible.builtin.include_tasks: verify.yml

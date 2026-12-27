@@ -1,0 +1,160 @@
+---
+- name: Check the proxies and account names
+  ansible.builtin.assert:
+    that:
+      - proxies | difference(['llm-proxy', 'git-proxy', 'telegram-proxy']) | length == 0
+      - base_accounts | unique | length == base_accounts | length
+      - base_accounts | reject('match', '^[a-z_][a-z0-9_-]{0,31}$') | length == 0
+      - base_accounts | intersect(['root', 'llm-proxy', 'git-proxy', 'telegram-proxy']) | length == 0
+    fail_msg: >-
+      Check proxies (llm-proxy, git-proxy, telegram-proxy) and agent_accounts: every account
+      needs a unique, valid Linux name that is not root and not the name of a proxy.
+    quiet: true
+  vars:
+    base_accounts: "{{ agent_accounts | map(attribute='name') | list }}"
+
+- name: Install system packages
+  ansible.builtin.apt:
+    name: "{{ base_packages }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+# Normal accounts, not system ones: rootless Docker needs the subuid and subgid
+# ranges that only normal accounts get.
+- name: Create the agent accounts
+  ansible.builtin.user:
+    name: "{{ item.name }}"
+    shell: /bin/bash
+    create_home: true
+    state: present
+  loop: "{{ agent_accounts }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: base_accounts
+
+# An existing account may already be an administrator. Agents running there
+# could read every secret on the machine.
+- name: Read the groups of the agent accounts
+  ansible.builtin.command:
+    argv: [id, -nG, "{{ item.name }}"]
+  loop: "{{ agent_accounts }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: base_account_groups
+  changed_when: false
+  check_mode: false
+  # In check mode a new account does not exist yet.
+  failed_when: base_account_groups.rc != 0 and not ansible_check_mode
+
+- name: Refuse agent accounts that can become root
+  ansible.builtin.assert:
+    that:
+      - item.stdout.split() | intersect(['root', 'sudo', 'admin', 'wheel', 'docker', 'lxd', 'disk']) | length == 0
+    fail_msg: >-
+      {{ item.item.name }} is in a group that gives root access ({{ item.stdout }}).
+      Use a separate account for agents.
+    quiet: true
+  loop: "{{ base_account_groups.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+
+# Rights can also come from a file in /etc/sudoers.d, without any group.
+- name: Read the sudo rights of the agent accounts
+  ansible.builtin.command:
+    argv: [sudo, -n, -l, -U, "{{ item.name }}"]
+  environment: {LC_ALL: C}
+  loop: "{{ agent_accounts }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: base_account_sudo
+  changed_when: false
+  check_mode: false
+  failed_when: false  # the exit code for "no rights" depends on the version of sudo
+
+- name: Refuse agent accounts that may use sudo
+  ansible.builtin.assert:
+    that:
+      - "'may run the following' not in item.stdout"
+      # A clear "no" is needed; in check mode a new account does not exist yet.
+      - ansible_check_mode or 'is not allowed to run sudo' in item.stdout ~ item.stderr
+    fail_msg: >-
+      {{ item.item.name }} may use sudo, or sudo did not say that it may not
+      ({{ (item.stdout ~ ' ' ~ item.stderr) | trim }}). Use a separate account for agents.
+    quiet: true
+  loop: "{{ base_account_sudo.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+
+- name: Keep the agent homes private
+  ansible.builtin.file:
+    path: "{{ item.home | default('/home/' ~ item.item.name, true) }}"
+    state: directory
+    mode: '0750'
+  loop: "{{ base_accounts.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+
+# Without lingering, systemd stops an account's services (rootless Docker and
+# every container in it) when nobody is logged in.
+- name: Keep the services of the agent accounts running
+  ansible.builtin.command:
+    argv: [loginctl, enable-linger, "{{ item.name }}"]
+    creates: "/var/lib/systemd/linger/{{ item.name }}"
+  loop: "{{ agent_accounts }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+# Created here because the vault role hands them their secrets before the
+# proxies are installed.
+- name: Create the system accounts of the proxies
+  ansible.builtin.user:
+    name: "{{ item }}"
+    system: true
+    shell: /usr/sbin/nologin
+    home: "{{ '/var/lib/git-proxy' if item == 'git-proxy' else '/nonexistent' }}"
+    create_home: false
+    state: present
+  loop: "{{ proxies }}"
+
+# A desktop installation suspends when idle and takes agents and remote access with it.
+- name: Prevent sleep and hibernation
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    masked: true
+  loop: [sleep.target, suspend.target, hibernate.target, hybrid-sleep.target]
+  when: base_disable_sleep | bool
+
+- name: Install security updates automatically
+  when: base_unattended_upgrades | bool
+  block:
+    - name: Install unattended-upgrades
+      ansible.builtin.apt:
+        name: unattended-upgrades
+        state: present
+
+    - name: Enable daily updates
+      ansible.builtin.copy:
+        dest: /etc/apt/apt.conf.d/20auto-upgrades
+        content: |
+          APT::Periodic::Update-Package-Lists "1";
+          APT::Periodic::Unattended-Upgrade "1";
+          APT::Periodic::AutocleanInterval "7";
+        owner: root
+        group: root
+        mode: '0644'
+
+    # By default only Ubuntu's own security updates are installed. Tailscale and
+    # Docker come from their vendors and matter just as much here.
+    - name: Include Tailscale and Docker
+      ansible.builtin.copy:
+        dest: /etc/apt/apt.conf.d/52agent-workstation-origins
+        content: |
+          // Managed by Ansible (role base).
+          Unattended-Upgrade::Origins-Pattern {
+            "origin=Tailscale";
+            "origin=Docker";
+          };
+        owner: root
+        group: root
+        mode: '0644'

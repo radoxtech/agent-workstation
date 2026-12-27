@@ -1,0 +1,103 @@
+---
+- name: Check that this connection stays allowed
+  ansible.builtin.include_role:
+    name: base
+    tasks_from: check_ssh_source
+
+- name: Check the firewall settings
+  ansible.builtin.assert:
+    that:
+      - firewall_egress_deny_cidrs | invalid_networks | length == 0
+      - firewall_dns_servers | invalid_networks | length == 0
+      - remote_access_local | bool or remote_access_connection[3] | int == firewall_ssh_port | int
+    fail_msg: >-
+      firewall_egress_deny_cidrs and firewall_dns_servers need addresses or CIDR ranges without
+      host bits, and firewall_ssh_port ({{ firewall_ssh_port }}) must be the port this SSH connection
+      uses on the workstation ({{ remote_access_connection[3] | default('local run') }}).
+    quiet: true
+
+- name: Build the ordered rules
+  ansible.builtin.set_fact:
+    firewall_rules: "{{ lookup('ansible.builtin.template', 'rules.j2').splitlines() | map('trim') | select | list }}"
+
+# LC_ALL: ufw translates its output, and the checks below read the English text.
+- name: Read the loaded rules
+  ansible.builtin.command: ufw show added
+  environment: {LC_ALL: C}
+  register: firewall_added
+  changed_when: false
+  check_mode: false
+  # In check mode ufw may not be installed yet.
+  failed_when: firewall_added.rc != 0 and not ansible_check_mode
+
+- name: Read the firewall status
+  ansible.builtin.command: ufw status verbose
+  environment: {LC_ALL: C}
+  register: firewall_status
+  changed_when: false
+  check_mode: false
+  failed_when: firewall_status.rc != 0 and not ansible_check_mode
+
+# Two hashes: the rules this role declared and what ufw had loaded right after.
+# Together they find a changed setting as well as a rule changed by hand.
+- name: Read what the last run applied
+  ansible.builtin.command:
+    argv: [cat, "{{ firewall_state_file }}"]
+  register: firewall_state
+  changed_when: false
+  check_mode: false
+  failed_when: false
+
+- name: Compare
+  ansible.builtin.set_fact:
+    firewall_active: >-
+      {{ 'Status: active' in firewall_status.stdout | default('')
+         and firewall_status.stdout | default('') is search('deny \(incoming\), allow \(outgoing\), (deny|disabled) \(routed\)') }}
+    firewall_differs: >-
+      {{ (firewall_state.stdout | default('')).split()
+         != [firewall_rules | join('|') | hash('sha256'), firewall_added.stdout | default('') | hash('sha256')] }}
+
+- name: Show the declared rules, in order
+  ansible.builtin.debug:
+    msg: "{{ firewall_rules }}"
+
+- name: Show the loaded rules
+  ansible.builtin.debug:
+    msg: "{{ firewall_added.stdout_lines | default([]) }}"
+  when: firewall_differs | bool
+
+- name: Read the DNS servers in use
+  ansible.builtin.command: cat /run/systemd/resolve/resolv.conf
+  register: firewall_resolv
+  changed_when: false
+  check_mode: false
+  failed_when: false
+
+- name: Warn about DNS servers that would be blocked
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: this machine uses the DNS servers {{ firewall_blocked_dns | join(', ') }}, which the rules
+      block. Add them to firewall_dns_servers, or names will not resolve.
+  when: firewall_blocked_dns | length > 0
+  vars:
+    firewall_blocked_dns: >-
+      {{ (firewall_resolv.stdout | default('')) | regex_findall('(?m)^nameserver\s+([^\s%]+)')
+         | difference(firewall_dns_servers | map('string') | list)
+         | blocked_addresses(firewall_egress_deny_cidrs) }}
+
+- name: Say whether the firewall matches
+  ansible.builtin.debug:
+    msg: >-
+      {{ 'The firewall is active and has exactly the declared rules.'
+         if firewall_active | bool and not (firewall_differs | bool) else
+         ('The firewall is ' ~ ('active, but its rules differ from the declared ones.' if firewall_active | bool
+                               else 'not active with the declared default policies.')
+          ~ (' Applying the declared rules now.' if firewall_apply | bool and not ansible_check_mode
+             else ' Nothing was changed. To apply the rules: -e firewall_apply=true (without --check).')) }}
+
+- name: Apply the declared rules
+  ansible.builtin.include_tasks: apply.yml
+  when:
+    - firewall_apply | bool
+    - not ansible_check_mode
+    - not (firewall_active | bool) or firewall_differs | bool

@@ -1,0 +1,117 @@
+---
+- name: Look for a rollback that is still armed
+  ansible.builtin.command:
+    argv: [systemctl, is-active, "{{ firewall_rollback_unit }}.timer"]
+  register: firewall_pending
+  changed_when: false
+  failed_when: false
+
+- name: Wait for the rollback of an earlier run
+  ansible.builtin.assert:
+    that: firewall_pending.stdout | trim != 'active'
+    fail_msg: An earlier run failed and its rollback is still due. Run again in 3 minutes.
+    quiet: true
+
+# Without this, ufw filters IPv4 only and rejects IPv6 rules halfway through.
+- name: Check that UFW filters IPv6
+  ansible.builtin.command: grep -Eiq '^[[:space:]]*IPV6="?yes"?' /etc/default/ufw
+  register: firewall_ipv6
+  changed_when: false
+  failed_when: false
+
+- name: Refuse to run without IPv6 filtering
+  ansible.builtin.assert:
+    that: firewall_ipv6.rc == 0
+    fail_msg: Set IPV6=yes in /etc/default/ufw and run again.
+    quiet: true
+
+# A rule that ufw does not accept must show up now, not after the reset below.
+- name: Test every rule without loading it
+  ansible.builtin.command:
+    argv: "{{ ['ufw', '--dry-run'] + item.split() }}"
+  loop: "{{ firewall_rules }}"
+  changed_when: false
+
+# From here on every failure, also a lost connection, ends with the firewall
+# switched off, never with a machine nobody can reach.
+- name: Arm the rollback
+  ansible.builtin.command:
+    argv:
+      - systemd-run
+      - --collect
+      - "--unit={{ firewall_rollback_unit }}"
+      - --on-active=180
+      - --timer-property=AccuracySec=1s
+      - /usr/sbin/ufw
+      - --force
+      - disable
+  changed_when: true
+
+# A rebuild from zero is the only way to get the declared order: ufw appends new
+# rules at the end, below the denies, and never removes old ones.
+- name: Remove all rules
+  ansible.builtin.command: ufw --force reset
+  changed_when: true
+
+- name: Set the default policies
+  ansible.builtin.command:
+    argv: "{{ ['ufw', 'default'] + item.split() }}"
+  loop: [deny incoming, allow outgoing, deny routed]
+  changed_when: true
+
+- name: Add the rules in order
+  ansible.builtin.command:
+    argv: "{{ ['ufw'] + item.split() }}"
+  loop: "{{ firewall_rules }}"
+  changed_when: true
+
+# In one step on the workstation: if this run was held up for so long that the timer
+# has already run, nothing would undo a mistake any more.
+- name: Switch the firewall on, but only while the rollback is armed
+  ansible.builtin.shell: |
+    systemctl is-active --quiet {{ firewall_rollback_unit | quote }}.timer || {
+      echo "The rollback has already run. The firewall is off; run again." >&2; exit 1; }
+    ufw --force enable
+  changed_when: true
+
+- name: Prove that a new SSH connection works
+  ansible.builtin.include_role:
+    name: base
+    tasks_from: prove_new_ssh
+  when: not (remote_access_local | bool)
+
+# Fails when the timer has already run, that is, when the proof came too late.
+- name: Cancel the rollback
+  ansible.builtin.command:
+    argv: [systemctl, stop, "{{ firewall_rollback_unit }}.timer"]
+  changed_when: false
+
+- name: Read the result
+  ansible.builtin.command: ufw status
+  environment: {LC_ALL: C}
+  register: firewall_result
+  changed_when: false
+
+- name: Check that the firewall is on and blocks the private networks
+  ansible.builtin.assert:
+    that:
+      - "'Status: active' in firewall_result.stdout"
+      - >-
+        firewall_result.stdout_lines | select('search', 'DENY OUT') | length
+        >= firewall_rules | select('match', 'deny out') | length
+    fail_msg: "The firewall does not have the declared rules: {{ firewall_result.stdout }}"
+    quiet: true
+
+- name: Read the rules now loaded
+  ansible.builtin.command: ufw show added
+  environment: {LC_ALL: C}
+  register: firewall_added_after
+  changed_when: false
+
+- name: Remember what was applied
+  ansible.builtin.copy:
+    dest: "{{ firewall_state_file }}"
+    content: "{{ firewall_rules | join('|') | hash('sha256') }} {{ firewall_added_after.stdout | hash('sha256') }}\n"
+    owner: root
+    group: root
+    mode: '0600'

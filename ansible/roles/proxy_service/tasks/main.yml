@@ -1,0 +1,50 @@
+---
+- name: "Install the code - {{ proxy_service_name }}"
+  ansible.builtin.include_tasks: install.yml
+
+- name: "Declare the socket directories - {{ proxy_service_name }}"
+  ansible.builtin.template:
+    src: tmpfiles.conf.j2
+    dest: "/etc/tmpfiles.d/{{ proxy_service_name }}.conf"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: "Create the socket directories - {{ proxy_service_name }}"
+  ansible.builtin.command: "systemd-tmpfiles --create /etc/tmpfiles.d/{{ proxy_service_name }}.conf"
+  changed_when: false
+
+- name: "Create the configuration directory - {{ proxy_service_name }}"
+  ansible.builtin.file:
+    path: "/etc/{{ proxy_service_name }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# Readable by everyone on purpose: it holds hashes and file names, no secrets.
+- name: "Write the configuration - {{ proxy_service_name }}"
+  ansible.builtin.copy:
+    dest: "/etc/{{ proxy_service_name }}/config.json"
+    content: "{{ proxy_service_config | to_nice_json(indent=2) }}\n"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: "Look for the service - {{ proxy_service_name }}"
+  ansible.builtin.stat:
+    path: "/etc/systemd/system/{{ proxy_service_name }}.service"
+  register: proxy_service_unit
+
+- name: "Install the service - {{ proxy_service_name }}"
+  ansible.builtin.template:
+    src: proxy.service.j2
+    dest: "/etc/systemd/system/{{ proxy_service_name }}.service"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: "Run the service - {{ proxy_service_name }}"
+  ansible.builtin.include_tasks: run.yml
+  # On a first run --check has no service to look at.
+  when: not ansible_check_mode or proxy_service_unit.stat.exists

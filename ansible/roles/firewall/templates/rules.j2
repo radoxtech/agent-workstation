@@ -1,0 +1,28 @@
+{# One UFW rule per line. The FIRST match wins, so every exception must stand
+   above the denies. UFW's own base rules come before all of these: loopback and
+   answers on established connections always pass. #}
+{% for source in ssh_allowed_sources %}
+allow in proto tcp from {{ source }} to any port {{ firewall_ssh_port }} comment ssh
+{% endfor %}
+{% if tailscale_enabled | bool %}
+{# Who may connect over Tailscale is decided by the tailnet policy. #}
+allow in on tailscale0 comment tailscale
+allow in proto udp to any port 41641 comment tailscale-direct
+{%   if firewall_tailscale_egress | bool %}
+allow out on tailscale0 comment tailscale
+{%   else %}
+{# MagicDNS is the only thing needed from the tailnet. #}
+allow out on tailscale0 to 100.100.100.100 port 53 comment tailscale-dns
+deny out on tailscale0 comment block-tailnet
+{%   endif %}
+{# tailscaled's own encrypted packets, so that devices on the same network are
+   reached directly and not through a relay. #}
+allow out proto udp from any port 41641 comment tailscale-direct
+{% endif %}
+{% for server in firewall_dns_servers %}
+allow out to {{ server }} port 53 comment dns
+{% endfor %}
+allow out proto udp to any port 67 comment dhcp
+{% for cidr in firewall_egress_deny_cidrs | unique %}
+deny out to {{ cidr }} comment block-private-network
+{% endfor %}

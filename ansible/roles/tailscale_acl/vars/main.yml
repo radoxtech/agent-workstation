@@ -1,0 +1,9 @@
+---
+tailscale_acl_workstation_dst: >-
+  {{ tailscale_acl_workstation_ports | map('regex_replace', '^', tailscale_tag ~ ':') | list }}
+# The workstation's own SSH port stands for "any other tagged device" when no address is listed.
+tailscale_acl_denied: >-
+  {{ ([tailscale_tag ~ ':22']
+      + (tailscale_acl_protected | product(tailscale_acl_protected_ports)
+         | map('join', ':') | list))
+     | reject('in', tailscale_acl_workstation_allow) | list }}

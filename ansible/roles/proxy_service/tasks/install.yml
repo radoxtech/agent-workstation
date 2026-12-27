@@ -1,0 +1,113 @@
+---
+# Built on the controller, so the workstation needs neither this repository nor uv. This also
+# runs in --check: it writes only to .build/ in this checkout.
+- name: "Build the wheel on the controller - {{ proxy_service_name }}"
+  ansible.builtin.command:
+    argv:
+      - "{{ proxy_service_uv }}"
+      - build
+      - --wheel
+      - --clear
+      - --out-dir
+      - "{{ proxy_service_build_dir }}"
+      - "{{ proxy_service_source }}"
+  delegate_to: localhost
+  become: false
+  run_once: true
+  changed_when: false
+  check_mode: false
+
+- name: "Find the wheel - {{ proxy_service_name }}"
+  ansible.builtin.find:
+    paths: "{{ proxy_service_build_dir }}"
+    patterns: "*.whl"
+    get_checksum: true
+  delegate_to: localhost
+  become: false
+  run_once: true
+  register: proxy_service_wheels
+  failed_when: proxy_service_wheels.files | length != 1
+
+- name: "Read the version of Python - {{ proxy_service_name }}"
+  ansible.builtin.command:
+    argv: [/usr/bin/python3, -c, "import sys; print('%d.%d' % sys.version_info[:2])"]
+  register: proxy_service_python
+  changed_when: false
+  check_mode: false
+
+- name: "Install the wheel and its dependencies - {{ proxy_service_name }}"
+  vars:
+    proxy_service_wheel: "{{ proxy_service_wheels.files[0] }}"
+    proxy_service_venv: "/opt/{{ proxy_service_name }}/.venv"
+  block:
+    - name: "Create the install directory - {{ proxy_service_name }}"
+      ansible.builtin.file:
+        path: "/opt/{{ proxy_service_name }}/dist"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: "Copy the wheel and the lock file - {{ proxy_service_name }}"
+      ansible.builtin.copy:
+        src: "{{ item }}"
+        dest: "/opt/{{ proxy_service_name }}/dist/{{ item | basename }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - "{{ proxy_service_wheel.path }}"
+        - "{{ proxy_service_source }}/requirements.lock"
+      loop_control:
+        label: "{{ item | basename }}"
+
+    # Written after a complete installation, inside the venv: a run that failed halfway, a
+    # deleted venv or a new Python all lead to a new installation.
+    - name: "Compare with what is installed - {{ proxy_service_name }}"
+      ansible.builtin.command: "cat {{ proxy_service_venv }}/installed"
+      register: proxy_service_installed
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: "Install - {{ proxy_service_name }}"
+      when:
+        - not ansible_check_mode
+        - proxy_service_installed.stdout != proxy_service_stamp
+      vars:
+        proxy_service_stamp: >-
+          {{ [proxy_service_wheel.checksum,
+              lookup('ansible.builtin.file', proxy_service_source ~ '/requirements.lock') | hash('sha256'),
+              proxy_service_python.stdout] | join(' ') }}
+      block:
+        # First of all: from here on the venv is neither the old version nor the new one.
+        - name: "Forget the old version - {{ proxy_service_name }}"
+          ansible.builtin.file:
+            path: "{{ proxy_service_venv }}/installed"
+            state: absent
+
+        - name: "Create the venv - {{ proxy_service_name }}"
+          ansible.builtin.command: "/usr/bin/python3 -m venv --clear {{ proxy_service_venv }}"
+          args:
+            creates: "{{ proxy_service_venv }}/lib/python{{ proxy_service_python.stdout }}/site-packages/pip"
+
+        - name: "Install the dependencies, checked against their hashes - {{ proxy_service_name }}"
+          ansible.builtin.command: >-
+            {{ proxy_service_venv }}/bin/pip install --require-hashes --quiet
+            --requirement /opt/{{ proxy_service_name }}/dist/requirements.lock
+          changed_when: true
+
+        # The version often stays the same between two commits, hence --force-reinstall.
+        - name: "Install the wheel - {{ proxy_service_name }}"
+          ansible.builtin.command: >-
+            {{ proxy_service_venv }}/bin/pip install --no-deps --no-index --force-reinstall --quiet
+            /opt/{{ proxy_service_name }}/dist/{{ proxy_service_wheel.path | basename }}
+          changed_when: true
+
+        - name: "Remember what is installed - {{ proxy_service_name }}"
+          ansible.builtin.copy:
+            dest: "{{ proxy_service_venv }}/installed"
+            content: "{{ proxy_service_stamp }}"
+            owner: root
+            group: root
+            mode: "0644"

@@ -1,0 +1,11 @@
+---
+- name: Install and run llm-proxy
+  ansible.builtin.include_role:
+    name: proxy_service
+  vars:
+    proxy_service_name: llm-proxy
+    proxy_service_description: LLM APIs for agents without giving them the keys
+    proxy_service_sockets: ["{{ socket_root }}/llm-proxy/llm-proxy.sock"]
+    proxy_service_config: >-
+      {{ llm_proxy_upstreams | llm_proxy_config(agents, vault_client_hashes,
+         socket_root ~ '/llm-proxy/llm-proxy.sock', vault_grants_dir ~ '/llm-proxy') }}

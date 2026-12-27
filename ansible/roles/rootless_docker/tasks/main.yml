@@ -1,0 +1,27 @@
+---
+# One rootless Docker daemon for each entry of agent_accounts with docker: true.
+# Being able to use a rootful daemon is the same as being root, so that one never runs.
+- name: Set up rootless Docker
+  when: rootless_docker_accounts | length > 0
+  block:
+    - name: Look for an installed Docker
+      ansible.builtin.stat:
+        path: /usr/bin/dockerd-rootless-setuptool.sh
+      register: rootless_docker_tool
+
+    # Without the repository and its packages, --check has nothing to compare with.
+    - name: Say what --check cannot preview
+      ansible.builtin.debug:
+        msg: "Docker is not installed yet. A real run installs it for: {{ rootless_docker_accounts | join(', ') }}."
+      when: ansible_check_mode and not rootless_docker_tool.stat.exists
+
+    - name: Install Docker
+      ansible.builtin.include_tasks: install.yml
+      when: not ansible_check_mode or rootless_docker_tool.stat.exists
+
+    - name: Set up the daemon of each account
+      ansible.builtin.include_tasks: account.yml
+      loop: "{{ rootless_docker_accounts }}"
+      loop_control:
+        loop_var: rootless_docker_account
+      when: not ansible_check_mode or rootless_docker_tool.stat.exists

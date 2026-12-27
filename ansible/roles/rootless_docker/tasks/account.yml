@@ -1,0 +1,55 @@
+---
+- name: "Look up the account - {{ rootless_docker_account }}"
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ rootless_docker_account }}"
+    fail_key: "{{ not ansible_check_mode }}"
+
+- name: "Set up the daemon - {{ rootless_docker_account }}"
+  # In --check a new account does not exist yet.
+  when: ansible_facts['getent_passwd'][rootless_docker_account] is not none
+  vars:
+    rootless_docker_uid: "{{ ansible_facts['getent_passwd'][rootless_docker_account][1] }}"
+    rootless_docker_home: "{{ ansible_facts['getent_passwd'][rootless_docker_account][4] }}"
+    # sudo does not open a login session, so these are missing.
+    rootless_docker_env:
+      XDG_RUNTIME_DIR: "/run/user/{{ rootless_docker_uid }}"
+      DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/{{ rootless_docker_uid }}/bus"
+      DOCKER_HOST: "unix:///run/user/{{ rootless_docker_uid }}/docker.sock"
+      PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+  block:
+    # A user manager that started before dbus-user-session was installed has no bus.
+    - name: "Start the account's systemd - {{ rootless_docker_account }}"
+      ansible.builtin.systemd_service:
+        name: "user@{{ rootless_docker_uid }}.service"
+        state: "{{ 'restarted' if rootless_docker_prerequisites is changed else 'started' }}"
+
+    # Everything in the home is done as the account: root would follow a symlink that an
+    # agent put there.
+    - name: "Create the daemon's user service - {{ rootless_docker_account }}"
+      ansible.builtin.command: /usr/bin/dockerd-rootless-setuptool.sh install
+      args:
+        creates: "{{ rootless_docker_home }}/.config/systemd/user/docker.service"
+      become: true
+      become_user: "{{ rootless_docker_account }}"
+      environment: "{{ rootless_docker_env }}"
+
+    - name: "Point the docker command at this daemon - {{ rootless_docker_account }}"
+      ansible.builtin.lineinfile:
+        path: "{{ rootless_docker_home }}/.bashrc"
+        line: export DOCKER_HOST=unix:///run/user/$UID/docker.sock
+        create: true
+        mode: "0644"
+      become: true
+      become_user: "{{ rootless_docker_account }}"
+
+    # Enabled plus lingering (role base) brings the containers back after a reboot.
+    - name: "Enable and start the daemon - {{ rootless_docker_account }}"
+      ansible.builtin.systemd_service:
+        name: docker
+        scope: user
+        enabled: true
+        state: started
+      become: true
+      become_user: "{{ rootless_docker_account }}"
+      environment: "{{ rootless_docker_env }}"

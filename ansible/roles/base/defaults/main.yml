@@ -1,0 +1,18 @@
+---
+base_packages:
+  # acl: Ansible needs it to become an unprivileged account; the socket
+  # directories use it to admit single accounts.
+  - acl
+  - ca-certificates
+  - curl
+  - git
+  - gnupg
+  - jq
+  - python3
+  - python3-venv
+  - ufw
+  # Needed by rootless Docker.
+  - dbus-user-session
+  - fuse-overlayfs
+  - slirp4netns
+  - uidmap

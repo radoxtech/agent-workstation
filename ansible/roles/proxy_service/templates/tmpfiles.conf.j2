@@ -1,0 +1,17 @@
+# Managed by Ansible.
+# Containers mount these directories, so they exist before the service starts and stay the
+# same directory when it restarts.
+# "a" and not "a+": it replaces the whole list, so a removed agent loses access.
+{% set base = 'u::rwx,g::r-x,o::---' %}
+d {{ socket_root }} 0755 root root -
+{% if proxy_service_dir_per_agent %}
+d {{ proxy_service_socket_dir }} 0755 root root -
+{% for client in proxy_service_clients %}
+d {{ proxy_service_socket_dir }}/{{ client.agent }} 0750 {{ proxy_service_name }} {{ proxy_service_name }} -
+a {{ proxy_service_socket_dir }}/{{ client.agent }} - - - - {{ base }},u:{{ client.account }}:--x
+{% endfor %}
+{% else %}
+d {{ proxy_service_socket_dir }} 0750 {{ proxy_service_name }} {{ proxy_service_name }} -
+a {{ proxy_service_socket_dir }} - - - - {{ base }}{% for account in proxy_service_clients | map(attribute='account') | unique | sort %},u:{{ account }}:--x{% endfor %}
+
+{% endif %}

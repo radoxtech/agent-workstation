@@ -1,0 +1,58 @@
+---
+- name: "Enable and start the service - {{ proxy_service_name }}"
+  ansible.builtin.systemd_service:
+    name: "{{ proxy_service_name }}"
+    daemon_reload: true
+    enabled: true
+    state: started
+
+# Not a handler: a handler forgets. After a run that failed halfway, the next run sees nothing
+# to change and the old process would stay. This compares the process with its files instead.
+# ctime (%Z), because a copied file can keep an old mtime; the grant directory itself, because
+# its ctime is the only trace of a removed secret.
+- name: "Check whether the process is older than its files - {{ proxy_service_name }}"
+  ansible.builtin.shell: |
+    set -eu
+    name={{ proxy_service_name | quote }}
+    grants={{ vault_grants_dir | quote }}/$name
+    started=$(systemctl show --timestamp=unix --property=ActiveEnterTimestamp --value "$name")
+    started=${started#@}
+    newest=$(stat -c %Z "/opt/$name"/dist/* "/opt/$name/.venv/installed" "/etc/$name/config.json" \
+      "/etc/systemd/system/$name.service" "$grants" "$grants"/* 2>/dev/null | sort -n | tail -n 1)
+    if [ "${newest:-0}" -ge "${started:-0}" ]; then echo stale; fi
+  register: proxy_service_age
+  changed_when: false
+  check_mode: false
+
+- name: "Restart the service when it is - {{ proxy_service_name }}"
+  ansible.builtin.systemd_service:
+    name: "{{ proxy_service_name }}"
+    state: restarted
+  when: "'stale' in proxy_service_age.stdout_lines"
+
+# systemd calls a service "started" even when it stops a moment later on a wrong setting.
+- name: "Check that the service answers - {{ proxy_service_name }}"
+  when: not ansible_check_mode
+  block:
+    - name: "Connect to the socket - {{ proxy_service_name }}"
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -c
+          - "import socket, sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])"
+          - "{{ item }}"
+      loop: "{{ proxy_service_sockets }}"
+      register: proxy_service_probe
+      until: proxy_service_probe.rc == 0
+      retries: 15
+      delay: 1
+      changed_when: false
+  rescue:
+    - name: "Read the service's log - {{ proxy_service_name }}"
+      ansible.builtin.command: "journalctl --unit {{ proxy_service_name }} --lines 20 --no-pager --output cat"
+      register: proxy_service_log
+      changed_when: false
+
+    - name: "Stop because the service does not answer - {{ proxy_service_name }}"
+      ansible.builtin.fail:
+        msg: "{{ [proxy_service_name ~ ' does not answer on its socket. Its log:'] + proxy_service_log.stdout_lines }}"

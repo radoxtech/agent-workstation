@@ -1,0 +1,7 @@
+---
+ssh_hardening_allow_users: "{{ remote_access_sources | map('regex_replace', '^', ssh_hardening_admin ~ '@') | list }}"
+# Shell command that puts the previous settings back.
+ssh_hardening_restore: >-
+  if [ -e /run/agent-workstation/sshd.previous ];
+  then cp -p /run/agent-workstation/sshd.previous {{ ssh_hardening_file | quote }};
+  else rm -f {{ ssh_hardening_file | quote }}; fi

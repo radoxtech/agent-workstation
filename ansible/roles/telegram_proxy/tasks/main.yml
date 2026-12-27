@@ -1,0 +1,27 @@
+---
+- name: Install and run telegram-proxy
+  ansible.builtin.include_role:
+    name: proxy_service
+  vars:
+    proxy_service_name: telegram-proxy
+    proxy_service_description: Telegram bots for agents without giving them the bot tokens
+    proxy_service_dir_per_agent: true
+    proxy_service_sockets: >-
+      {{ telegram_proxy_clients | map('regex_replace', '^(.*)$', telegram_proxy_socket_dir ~ '/\1/bot-api.sock') | list }}
+    proxy_service_config: >-
+      {{ telegram_proxy_bots | telegram_proxy_config(agents, vault_client_hashes, telegram_proxy_socket_dir,
+         vault_grants_dir ~ '/telegram-proxy') }}
+
+# tmpfiles.d creates directories but does not remove them.
+- name: Find the socket directories of all agents
+  ansible.builtin.find:
+    paths: "{{ telegram_proxy_socket_dir }}"
+    file_type: directory
+  register: telegram_proxy_dirs
+
+- name: Remove those of agents that no longer use Telegram
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ telegram_proxy_dirs.files | map(attribute='path') | list }}"
+  when: item | basename not in telegram_proxy_clients

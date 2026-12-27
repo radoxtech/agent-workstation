@@ -40,6 +40,32 @@ jobs:
       - name: Build the wheel
         run: uv build --wheel
 
+  ansible:
+    name: Ansible and wallet
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      ANSIBLE: uvx --python 3.14 --from ansible-core==2.22.1 --with ansible==15.1.0
+      LINT: uvx --python 3.14 --with ansible==15.1.0 ansible-lint@26.11.1
+    defaults:
+      run:
+        working-directory: ansible
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - name: Test the filters and the wallet scripts
+        run: uv run --locked --project ../apps/llm-proxy pytest tests
+      - name: Check the syntax
+        run: |
+          $ANSIBLE ansible-playbook -i inventory.example.ini playbook.yml --syntax-check
+          $ANSIBLE ansible-playbook -i inventory.example.ini playbook-tailscale-acl.yml --syntax-check
+      - name: Lint
+        run: $LINT playbook.yml playbook-tailscale-acl.yml
+      - name: Check the shell scripts
+        run: shellcheck ../wallet/*.sh
+
   secrets:
     name: Secret scan
     runs-on: ubuntu-latest

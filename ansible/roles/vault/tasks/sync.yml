@@ -1,0 +1,58 @@
+---
+# Copies the exported secrets from the controller into the store. Tasks that
+# handle values have no_log; the others only ever see names.
+- name: Export the secrets on the controller (your wallet may ask you to unlock it)
+  ansible.builtin.command:
+    argv: "{{ vault_export_command }}"
+  delegate_to: localhost
+  become: false
+  register: vault_export
+  changed_when: false
+  failed_when: false  # reported by the next task, which can show the reason
+  check_mode: false
+  no_log: true
+
+# Shows stderr only: stdout holds the values.
+- name: Stop if the export failed
+  ansible.builtin.fail:
+    msg: "{{ vault_export_command | first }} failed: {{ vault_export.stderr | default('', true) or vault_export.msg | default('no message') }}"
+  when: vault_export.rc | default(1) != 0
+
+- name: Check the format of the export
+  ansible.builtin.assert:
+    that: vault_problem == ''
+    fail_msg: "{{ vault_problem }}"
+    quiet: true
+  vars:
+    vault_problem: "{{ vault_export.stdout | export_problem(vault_github_ssh_key) }}"
+
+# WHY not the copy module: its "content" goes through a plaintext temporary file
+# on the controller. Here the value travels on stdin, and any byte survives.
+- name: Store the secrets
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      umask 077
+      tmp=$(mktemp "$STORE/.new.XXXXXX")
+      trap 'rm -f "$tmp"' EXIT
+      base64 -d > "$tmp"
+      if ! cmp -s "$tmp" "$STORE/$NAME"; then
+        mv -f "$tmp" "$STORE/$NAME"
+        echo changed
+      fi
+    stdin: "{{ item.value }}"
+  environment:
+    STORE: "{{ vault_store_dir }}"
+    NAME: "{{ item.name }}"
+  loop: "{{ vault_export.stdout | export_entries(vault_secrets) }}"
+  register: vault_stored
+  changed_when: vault_stored.stdout | default('') == 'changed'
+  no_log: true
+
+- name: Report the synchronized secrets (names only)
+  ansible.builtin.debug:
+    msg:
+      - "Exported: {{ vault_exported | join(', ') }}"
+      - "Not stored, because vault_secrets does not list them: {{ vault_exported | difference(vault_secrets.values() | flatten) | join(', ') or 'none' }}"
+  vars:
+    vault_exported: "{{ vault_export.stdout | export_names }}"

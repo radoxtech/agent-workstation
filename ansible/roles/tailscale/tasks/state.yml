@@ -1,0 +1,16 @@
+---
+# Right after its start tailscaled reports NoState or Starting for a moment.
+- name: Read the Tailscale status
+  ansible.builtin.command: tailscale status --json
+  register: tailscale_status
+  changed_when: false
+  check_mode: false
+  until: >-
+    tailscale_status.rc == 0
+    and (tailscale_status.stdout | from_json).BackendState not in ['NoState', 'Starting']
+  retries: 10
+  delay: 2
+
+- name: Parse the Tailscale status
+  ansible.builtin.set_fact:
+    tailscale_state: "{{ tailscale_status.stdout | from_json }}"

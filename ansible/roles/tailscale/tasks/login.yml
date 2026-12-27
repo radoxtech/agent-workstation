@@ -1,0 +1,31 @@
+---
+- name: Join the tailnet
+  block:
+    # A file, because a key on the command line is visible to every account in "ps".
+    - name: Hand over the auth key in a file only root can read
+      ansible.builtin.copy:
+        dest: /run/tailscale-authkey
+        content: "{{ tailscale_authkey }}"
+        owner: root
+        group: root
+        mode: '0600'
+      no_log: true
+      diff: false
+
+    - name: Log in with the tag
+      ansible.builtin.command:
+        argv:
+          - tailscale
+          - up
+          - --auth-key=file:/run/tailscale-authkey
+          - "--advertise-tags={{ tailscale_tag }}"
+          - --timeout=60s
+      changed_when: true
+  always:
+    - name: Delete the auth key file
+      ansible.builtin.file:
+        path: /run/tailscale-authkey
+        state: absent
+
+- name: Read the Tailscale state again
+  ansible.builtin.include_tasks: state.yml

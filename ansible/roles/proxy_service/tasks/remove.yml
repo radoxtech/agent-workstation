@@ -1,0 +1,29 @@
+---
+# Ends all access through one proxy. Its code in /opt, its account and the real secrets in
+# the store stay; the README says how to delete them.
+- name: "Look for the service - {{ proxy_service_name }}"
+  ansible.builtin.stat:
+    path: "/etc/systemd/system/{{ proxy_service_name }}.service"
+  register: proxy_service_old_unit
+
+- name: "Stop and disable the service - {{ proxy_service_name }}"
+  ansible.builtin.systemd_service:
+    name: "{{ proxy_service_name }}"
+    state: stopped
+    enabled: false
+  when: proxy_service_old_unit.stat.exists
+
+- name: "Remove its unit, settings and sockets - {{ proxy_service_name }}"
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "/etc/systemd/system/{{ proxy_service_name }}.service"
+    - "/etc/tmpfiles.d/{{ proxy_service_name }}.conf"
+    - "/etc/{{ proxy_service_name }}"
+    - "{{ proxy_service_socket_dir }}"
+
+- name: "Make systemd forget the service - {{ proxy_service_name }}"
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: proxy_service_old_unit.stat.exists

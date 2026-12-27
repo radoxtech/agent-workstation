@@ -1,0 +1,18 @@
+---
+# Runs on your computer only and never connects to the workstation:
+#   ansible-playbook playbook-tailscale-acl.yml                              render (and check, with TAILSCALE_API_KEY)
+#   ansible-playbook playbook-tailscale-acl.yml -e tailscale_acl_apply=true  REPLACE the whole tailnet policy
+# Read docs/isolation.md first.
+- name: Tailnet policy for the workstation
+  hosts: localhost
+  connection: local
+  become: false
+  gather_facts: false
+  vars_files:
+    # localhost is not in the group "workstation", so its settings are loaded here.
+    # The second entry falls back to the defaults when you have no settings file.
+    - group_vars/workstation/defaults.yml
+    - - group_vars/workstation/settings.local.yml
+      - group_vars/workstation/defaults.yml
+  roles:
+    - role: tailscale_acl

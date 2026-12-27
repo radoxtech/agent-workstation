@@ -1,0 +1,87 @@
+---
+- name: Check the tag
+  ansible.builtin.assert:
+    that: tailscale_tag is match('^tag:[a-zA-Z][a-zA-Z0-9-]*$')
+    fail_msg: "tailscale_tag must look like tag:workstation."
+    quiet: true
+
+# The signed repository instead of the "curl | sh" installer: apt verifies every
+# package and update with this key, and only this repository may use the key.
+- name: Install the signing key of the Tailscale repository
+  ansible.builtin.get_url:
+    url: "https://pkgs.tailscale.com/stable/ubuntu/{{ ansible_facts['distribution_release'] }}.noarmor.gpg"
+    dest: /usr/share/keyrings/tailscale-archive-keyring.gpg
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Add the Tailscale repository
+  ansible.builtin.copy:
+    dest: /etc/apt/sources.list.d/tailscale.list
+    content: >
+      deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg]
+      https://pkgs.tailscale.com/stable/ubuntu {{ ansible_facts['distribution_release'] }} main
+    owner: root
+    group: root
+    mode: '0644'
+  register: tailscale_repo
+
+- name: Look for an installed Tailscale
+  ansible.builtin.stat:
+    path: /usr/sbin/tailscaled
+  register: tailscale_installed
+
+- name: Say what check mode cannot show
+  ansible.builtin.debug:
+    msg: Tailscale is not installed yet. Its installation and login cannot be simulated.
+  when: ansible_check_mode and not tailscale_installed.stat.exists
+
+- name: Install and connect Tailscale
+  # In check mode the repository was not really added, so apt would not find the package.
+  when: not ansible_check_mode or tailscale_installed.stat.exists
+  block:
+    - name: Install Tailscale
+      ansible.builtin.apt:
+        name: tailscale
+        state: present
+        # Not only after a change: an earlier run may have failed right after adding the repository.
+        update_cache: "{{ tailscale_repo is changed or not tailscale_installed.stat.exists }}"
+
+    - name: Start Tailscale now and after every reboot
+      ansible.builtin.systemd_service:
+        name: tailscaled
+        enabled: true
+        state: started
+
+    - name: Read the Tailscale state
+      ansible.builtin.include_tasks: state.yml
+
+    # Only a node that was never logged in. Changing the tag of a connected node
+    # needs a new login, which could cut the connection this run uses.
+    - name: Log in with the auth key
+      ansible.builtin.include_tasks: login.yml
+      when:
+        - tailscale_state.BackendState | default('') == 'NeedsLogin'
+        - tailscale_authkey | length > 0
+        - not ansible_check_mode
+
+    # Without the tag the tailnet policy treats this machine as one of your own
+    # devices, with access to all the others. Stop before any agent can run here.
+    - name: Stop unless this machine is connected with its tag
+      ansible.builtin.assert:
+        that:
+          - tailscale_state.BackendState | default('') == 'Running'
+          - tailscale_tag in (tailscale_state.Self.Tags | default([], true))
+        fail_msg: >-
+          Tailscale must be connected as {{ tailscale_tag }}
+          (state: {{ tailscale_state.BackendState | default('unknown') }},
+          tags: {{ (tailscale_state.Self | default({}, true)).Tags | default([], true) | join(', ') | default('none', true) }}).
+          Nothing after this step was applied. Define the tag in the tailnet policy
+          (playbook-tailscale-acl.yml), then either run again with a one-time auth key for this tag
+          in TAILSCALE_AUTHKEY, or run on the workstation's console:
+          sudo tailscale up --force-reauth --advertise-tags={{ tailscale_tag }}
+        quiet: true
+      # With a key at hand, a real run would log in first.
+      when: >-
+        not (ansible_check_mode and tailscale_authkey | length > 0
+             and tailscale_state.BackendState | default('') == 'NeedsLogin')

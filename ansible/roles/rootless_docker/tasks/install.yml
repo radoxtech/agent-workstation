@@ -1,0 +1,162 @@
+---
+- name: Look for a running rootful Docker
+  ansible.builtin.command: systemctl is-active docker.service docker.socket containerd.service
+  register: rootless_docker_rootful
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Stop when a rootful Docker is in use
+  ansible.builtin.assert:
+    that: "'active' not in rootless_docker_rootful.stdout_lines"
+    fail_msg: >-
+      A rootful Docker or containerd is running on this machine. This role would mask it, and its
+      containers would not come back after a reboot. Move them away and stop it first:
+      systemctl disable --now docker.socket docker.service containerd.service
+    quiet: true
+
+# An unprivileged daemon cannot load kernel modules itself. Without these it falls back to
+# slow storage or cannot set up container networks.
+- name: Load the kernel modules that rootless Docker needs
+  community.general.modprobe:
+    name: "{{ item }}"
+    state: present
+  loop: [nf_tables, overlay, br_netfilter]
+
+- name: Load them at every boot
+  ansible.builtin.copy:
+    dest: /etc/modules-load.d/rootless-docker.conf
+    content: |
+      nf_tables
+      overlay
+      br_netfilter
+    owner: root
+    group: root
+    mode: "0644"
+
+# Many guides turn this restriction off for the whole machine. Here only rootlesskit gets an
+# exception, through its AppArmor profile below.
+- name: Check whether this kernel restricts unprivileged user namespaces
+  ansible.builtin.stat:
+    path: /proc/sys/kernel/apparmor_restrict_unprivileged_userns
+  register: rootless_docker_userns
+
+- name: Keep the user-namespace restriction on
+  ansible.posix.sysctl:
+    name: kernel.apparmor_restrict_unprivileged_userns
+    value: "1"
+    sysctl_set: true
+  when: rootless_docker_userns.stat.exists
+
+# The docker-ce package starts a root daemon when it is installed. Masked before the
+# installation, it never runs, not even once.
+- name: Mask the rootful Docker daemon
+  ansible.builtin.file:
+    src: /dev/null
+    dest: "/etc/systemd/system/{{ item }}"
+    state: link
+    force: true
+  loop: [docker.service, docker.socket, containerd.service]
+  register: rootless_docker_mask
+
+- name: Make systemd read the masked units
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: rootless_docker_mask is changed  # noqa: no-handler
+
+- name: Install what the setup itself needs
+  ansible.builtin.apt:
+    name: [ca-certificates, gnupg, uidmap, dbus-user-session, slirp4netns, iptables, apparmor]
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+  register: rootless_docker_prerequisites
+
+- name: Create the apt keyring directory
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Download Docker's apt signing key
+  ansible.builtin.get_url:
+    url: https://download.docker.com/linux/ubuntu/gpg
+    dest: /etc/apt/keyrings/docker.asc
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Read the fingerprint of the downloaded key
+  ansible.builtin.command: gpg --show-keys --with-colons /etc/apt/keyrings/docker.asc
+  register: rootless_docker_key
+  changed_when: false
+  check_mode: false
+
+- name: Compare it with the published fingerprint
+  ansible.builtin.assert:
+    that: rootless_docker_key.stdout is search(':' ~ rootless_docker_apt_key_fingerprint ~ ':')
+    fail_msg: "/etc/apt/keyrings/docker.asc is not Docker's key {{ rootless_docker_apt_key_fingerprint }}."
+    quiet: true
+
+- name: Add Docker's apt repository
+  ansible.builtin.copy:
+    dest: /etc/apt/sources.list.d/docker.list
+    content: >
+      deb [arch={{ {'x86_64': 'amd64', 'aarch64': 'arm64'}[ansible_facts['architecture']] }}
+      signed-by=/etc/apt/keyrings/docker.asc]
+      https://download.docker.com/linux/ubuntu {{ ansible_facts['distribution_release'] }} stable
+    owner: root
+    group: root
+    mode: "0644"
+  register: rootless_docker_repo
+
+- name: Look for an installed Docker
+  ansible.builtin.stat:
+    path: /usr/bin/dockerd-rootless-setuptool.sh
+  register: rootless_docker_installed
+
+- name: Install the Docker packages
+  ansible.builtin.apt:
+    name:
+      - docker-ce
+      - docker-ce-cli
+      - containerd.io
+      - docker-ce-rootless-extras
+      - docker-buildx-plugin
+      - docker-compose-plugin
+    state: present
+    # Not only after a change: an earlier run may have failed right after adding the repository.
+    update_cache: "{{ rootless_docker_repo is changed or not rootless_docker_installed.stat.exists }}"
+
+- name: Check whether Ubuntu ships an AppArmor profile for rootlesskit
+  ansible.builtin.stat:
+    path: /etc/apparmor.d/rootlesskit
+  register: rootless_docker_distro_profile
+
+- name: Allow user namespaces for rootlesskit only
+  ansible.builtin.copy:
+    dest: /etc/apparmor.d/usr.bin.rootlesskit
+    content: |
+      abi <abi/4.0>,
+      include <tunables/global>
+
+      /usr/bin/rootlesskit flags=(unconfined) {
+        userns,
+
+        include if exists <local/usr.bin.rootlesskit>
+      }
+    owner: root
+    group: root
+    mode: "0644"
+  when:
+    - rootless_docker_userns.stat.exists
+    - not rootless_docker_distro_profile.stat.exists
+  register: rootless_docker_profile
+
+# Not a handler: the daemons started next need the profile.
+- name: Load the AppArmor profile
+  ansible.builtin.command: apparmor_parser --replace /etc/apparmor.d/usr.bin.rootlesskit
+  when: rootless_docker_profile is changed  # noqa: no-handler
+  changed_when: true

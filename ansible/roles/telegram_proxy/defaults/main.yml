@@ -1,0 +1,4 @@
+---
+telegram_proxy_socket_dir: "{{ socket_root }}/telegram-proxy"
+telegram_proxy_clients: >-
+  {{ agents | client_tokens(proxies) | selectattr('proxy', 'equalto', 'telegram-proxy') | map(attribute='agent') | list }}

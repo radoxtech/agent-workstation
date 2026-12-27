@@ -1,0 +1,21 @@
+---
+# Installs one proxy from ../apps of this checkout and runs it as a hardened service.
+# Included by the roles llm_proxy, git_proxy and telegram_proxy, which must set:
+#   proxy_service_name         llm-proxy; also the system account and the directory names
+#   proxy_service_description  one line for systemd
+#   proxy_service_config       the content of /etc/<name>/config.json
+#   proxy_service_sockets      sockets that must answer once the service runs
+
+# true: every agent gets a socket directory of its own.
+proxy_service_dir_per_agent: false
+# Home below /var/lib that the service may write to; "" = none.
+proxy_service_state_dir: ""
+
+proxy_service_uv: uv
+proxy_service_source: "{{ playbook_dir }}/../apps/{{ proxy_service_name }}"
+proxy_service_build_dir: "{{ playbook_dir }}/../.build/{{ proxy_service_name }}"
+
+proxy_service_socket_dir: "{{ socket_root }}/{{ proxy_service_name }}"
+# Agents that use this proxy: [{agent, proxy, account, src, dest}].
+proxy_service_clients: >-
+  {{ agents | client_tokens(proxies) | selectattr('proxy', 'equalto', proxy_service_name) | list }}
