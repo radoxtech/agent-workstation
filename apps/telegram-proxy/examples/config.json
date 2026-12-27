@@ -1,0 +1,24 @@
+{
+  "bots_dir": "/var/lib/agent-vault/grants/telegram-proxy",
+  "bots": {
+    "alerts": "TELEGRAM_BOT_ALERTS"
+  },
+  "clients": {
+    "app": {
+      "token_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "socket": "/var/lib/agent-workstation/sockets/telegram-proxy/app/bot-api.sock",
+      "bots": {
+        "alerts": {
+          "methods": ["getMe", "getUpdates", "sendMessage", "answerCallbackQuery", "editMessageText",
+                      "editMessageReplyMarkup", "deleteMessage"],
+          "chats": [-1001234567890]
+        }
+      }
+    }
+  },
+  "max_body": 1048576,
+  "poll_timeout_max": 50,
+  "upstream_timeout": 60,
+  "metrics_file": "/var/lib/prometheus/node-exporter/telegram-proxy.prom",
+  "metrics_interval": 30
+}

@@ -1,0 +1,26 @@
+{
+  "http": {"tcp": "127.0.0.1:8092", "unix": "/run/git-proxy/http.sock"},
+  "ssh": {"tcp": "127.0.0.1:8093", "unix": "/run/git-proxy/ssh.sock"},
+  "keys_dir": "/var/lib/agent-vault/grants/git-proxy",
+  "gitlab": {
+    "base_url": "https://gitlab.com",
+    "groups": ["acme"],
+    "token": "GITLAB_AGENT_TOKEN",
+    "api_token": "GITLAB_READ_API_TOKEN",
+    "api_create_token": "GITLAB_MR_CREATE_TOKEN"
+  },
+  "github": {
+    "host": "github.com",
+    "repos": ["example-org/webapp"],
+    "key": "GITHUB_AGENT_SSH_KEY",
+    "known_hosts": "/etc/ssh/ssh_known_hosts"
+  },
+  "clients": {
+    "0000000000000000000000000000000000000000000000000000000000000000": {
+      "name": "my-agent",
+      "push": true,
+      "api": true,
+      "api_create": true
+    }
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "socket": "/run/llm-proxy/llm-proxy.sock",
+  "keys_dir": "/var/lib/agent-vault/grants/llm-proxy",
+  "upstreams": [
+    {
+      "name": "openrouter",
+      "prefix": "/openrouter/api/v1",
+      "base_url": "https://openrouter.ai/api/v1",
+      "key": "OPENROUTER_API_KEY",
+      "pin_models": ["z-ai/glm-5.3-flash"],
+      "routes": ["chat/completions", "models"]
+    },
+    {
+      "name": "local",
+      "prefix": "/local",
+      "base_url": "unix:/var/lib/agent-workstation/sockets/llama-swap/llama-swap.sock",
+      "routes": ["v1/chat/completions", "v1/models", "health"],
+      "stream_body": true,
+      "include_usage": true
+    }
+  ],
+  "clients": {
+    "my-agent": {
+      "token_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "upstreams": ["openrouter", "local"]
+    }
+  }
+}

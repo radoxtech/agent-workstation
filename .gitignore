@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+dist/
+.DS_Store
+# Real settings and secrets never belong in this repository.
+.env
+.env.*
+!.env.example
+*.local.json
+*.local.yml
+*.local.ini
+/.local/
