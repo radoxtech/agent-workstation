@@ -14,6 +14,9 @@ holds only if:
 - agents cannot become that account or root, and have no access to a rootful Docker socket;
 - each agent has its own client token and can reach only its own sockets.
 
+The [Ansible playbook](ansible/README.md) sets this up. [docs/isolation.md](docs/isolation.md)
+explains the optional network isolation and its limits.
+
 ## What they do not protect against
 
 - **An agent misusing what it is allowed to do.** It can still spend money on an allowed

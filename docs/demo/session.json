@@ -1,0 +1,39 @@
+{
+  "provider_saw": [
+    "Bearer demo-real-provider-key"
+  ],
+  "steps": {
+    "llm_ok": [
+      200,
+      "{\"choices\": [{\"message\": {\"role\": \"assistant\", \"content\": \"Hello!\"}}]}"
+    ],
+    "llm_model": [
+      403,
+      "{\"error\": {\"message\": \"model 'huge-model' is not allowed here; allowed: small-model\", \"type\": \"permission_error\"}}"
+    ],
+    "llm_token": [
+      401,
+      "{\"error\": {\"message\": \"a valid llm-proxy client token is required (Authorization: Bearer <token>)\", \"type\": \"authentication_error\"}}"
+    ],
+    "git_merge": [
+      403,
+      "{\"message\": \"git-proxy: this write is not allowed here\"}"
+    ],
+    "git_repo": [
+      403,
+      "{\"message\": \"git-proxy: not an allowed GitHub API path or repository\"}"
+    ],
+    "git_secrets": [
+      403,
+      "{\"message\": \"git-proxy: not an allowed GitHub API path\"}"
+    ],
+    "tg_chat": [
+      403,
+      "{\"ok\": false, \"error_code\": 403, \"description\": \"Forbidden: chat 999 is not allowed for client my-agent on bot alerts\"}"
+    ],
+    "tg_method": [
+      403,
+      "{\"ok\": false, \"error_code\": 403, \"description\": \"Forbidden: method setWebhook is not allowed for client my-agent on bot alerts\"}"
+    ]
+  }
+}
