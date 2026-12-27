@@ -25,7 +25,7 @@ seen = []
 
 
 class Provider(http.server.BaseHTTPRequestHandler):
-    """The fake LLM provider: remembers which key it was given."""
+    """Stands in for OpenRouter: remembers which key it was given."""
 
     def do_POST(self):
         self.rfile.read(int(self.headers["content-length"]))
@@ -76,7 +76,7 @@ def main():
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="aw-") as tmp:
         t = Path(tmp)
         (t / "keys").mkdir()
-        for name, value in {"PROVIDER_KEY": REAL_KEY, "GH": "demo-github-token", "BOT": "123:demo-bot-token"}.items():
+        for name, value in {"OPENROUTER_API_KEY": REAL_KEY, "GH": "demo-github-token", "BOT": "123:demo-bot-token"}.items():
             (t / "keys" / name).write_text(value)
         provider = UnixServer(str(t / "provider.sock"), Provider)
         threading.Thread(target=provider.serve_forever, daemon=True).start()
@@ -84,9 +84,9 @@ def main():
         configs = {
             "llm-proxy": {
                 "socket": f"{t}/llm.sock", "keys_dir": f"{t}/keys",
-                "upstreams": [{"name": "provider", "prefix": "/provider", "base_url": f"unix:{t}/provider.sock",
-                               "key": "PROVIDER_KEY", "models": ["small-model"], "routes": ["chat/completions"]}],
-                "clients": {"my-agent": {"token_sha256": sha(TOKENS["llm"]), "upstreams": ["provider"]}}},
+                "upstreams": [{"name": "openrouter", "prefix": "/openrouter/api/v1", "base_url": f"unix:{t}/provider.sock",
+                               "key": "OPENROUTER_API_KEY", "models": ["z-ai/glm-5.3-flash"], "routes": ["chat/completions"]}],
+                "clients": {"my-agent": {"token_sha256": sha(TOKENS["llm"]), "upstreams": ["openrouter"]}}},
             "git-proxy": {
                 "http": {"unix": f"{t}/git.sock"}, "keys_dir": f"{t}/keys",
                 "github": {"repos": ["acme/webapp"], "api_token": "GH", "api_create_token": "GH"},
@@ -111,13 +111,13 @@ def main():
                 time.sleep(0.1)
             time.sleep(0.5)
             llm, git, tg = map(str, sockets)
-            chat = "/provider/chat/completions"
+            chat = "/openrouter/api/v1/chat/completions"
             message = [{"role": "user", "content": "Hi"}]
             pulls = "/api/v3/repos/acme/webapp/pulls/7/merge"
             steps = {
-                "llm_ok": call(llm, "POST", chat, TOKENS["llm"], {"model": "small-model", "messages": message}),
-                "llm_model": call(llm, "POST", chat, TOKENS["llm"], {"model": "huge-model", "messages": message}),
-                "llm_token": call(llm, "POST", chat, "stolen", {"model": "small-model", "messages": message}),
+                "llm_ok": call(llm, "POST", chat, TOKENS["llm"], {"model": "z-ai/glm-5.3-flash", "messages": message}),
+                "llm_model": call(llm, "POST", chat, TOKENS["llm"], {"model": "anthropic/claude-opus-5.6", "messages": message}),
+                "llm_token": call(llm, "POST", chat, "stolen", {"model": "z-ai/glm-5.3-flash", "messages": message}),
                 "git_merge": call(git, "PUT", pulls, TOKENS["git"], {}),
                 "git_repo": call(git, "GET", "/api/v3/repos/acme/payroll/pulls", TOKENS["git"]),
                 "git_secrets": call(git, "GET", "/api/v3/repos/acme/webapp/actions/secrets", TOKENS["git"]),

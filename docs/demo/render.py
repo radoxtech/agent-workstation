@@ -116,9 +116,9 @@ def chrome():
 
 def main():
     MEDIA.mkdir(exist_ok=True)
-    llm_ok = scene("Call an allowed model. The agent only knows its local token.", "ask small-model \"Hi\"", "llm_ok")
-    llm_no = scene("Try a model that is not on the list.", "ask huge-model \"Hi\"", "llm_model")
-    llm_bad = scene("Try a token the proxy does not know.", "ask small-model \"Hi\" --token stolen", "llm_token")
+    llm_ok = scene("Call an allowed model on OpenRouter. The agent only knows its local token.", "ask z-ai/glm-5.3-flash \"Hi\"", "llm_ok")
+    llm_no = scene("The agent would rather have Opus 5.6. You did not allow it.", "ask anthropic/claude-opus-5.6 \"Hi\"", "llm_model")
+    llm_bad = scene("Try a token the proxy does not know.", "ask z-ai/glm-5.3-flash \"Hi\" --token stolen", "llm_token")
     merge = scene("Merge its own pull request.", "PUT /repos/acme/webapp/pulls/7/merge", "git_merge")
     repo = scene("Read a repository that is not on the list.", "GET /repos/acme/payroll/pulls", "git_repo")
     secrets = scene("List the CI secrets.", "GET /repos/acme/webapp/actions/secrets", "git_secrets")

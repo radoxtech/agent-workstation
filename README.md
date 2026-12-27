@@ -29,7 +29,7 @@ worthless outside the machine. A small proxy checks every request and adds the r
 ## See it work
 
 <p align="center">
-  <img src="docs/media/demo.svg" alt="An agent calls an allowed model and gets an answer. Another model, merging its own pull request and writing to another chat are refused with 403." width="860">
+  <img src="docs/media/demo.svg" alt="An agent calls an allowed model on OpenRouter and gets an answer. Claude Opus 5.6, merging its own pull request and writing to another chat are refused with 403." width="860">
 </p>
 
 The answers are recorded from the real proxies talking to a fake provider; the commands are
@@ -73,7 +73,7 @@ runtime dependencies (`httpx`, `uvicorn`), a JSON config and optional Prometheus
 
 **llm-proxy** keeps the agent on the models you chose:
 
-<img src="docs/media/llm-proxy.png" alt="llm-proxy answers an allowed model, refuses another model with 403 and an unknown token with 401" width="720">
+<img src="docs/media/llm-proxy.png" alt="llm-proxy answers an allowed OpenRouter model, refuses Claude Opus 5.6 with 403 and an unknown token with 401" width="720">
 
 **git-proxy** lets it open a pull request, but not merge it:
 

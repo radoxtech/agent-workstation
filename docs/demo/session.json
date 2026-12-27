@@ -9,7 +9,7 @@
     ],
     "llm_model": [
       403,
-      "{\"error\": {\"message\": \"model 'huge-model' is not allowed here; allowed: small-model\", \"type\": \"permission_error\"}}"
+      "{\"error\": {\"message\": \"model 'anthropic/claude-opus-5.6' is not allowed here; allowed: z-ai/glm-5.3-flash\", \"type\": \"permission_error\"}}"
     ],
     "llm_token": [
       401,
