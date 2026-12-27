@@ -83,10 +83,10 @@ def main(argv=None) -> int:
         return 1
 
     def upstream() -> None:
-        stdin = sys.stdin.buffer
+        # os.read, not sys.stdin: Python aborts at exit while a thread is reading a buffered file.
         try:
             while True:
-                chunk = stdin.read1(65536) if hasattr(stdin, "read1") else stdin.read(65536)
+                chunk = os.read(0, 65536)
                 if not chunk:
                     break
                 sock.sendall(chunk)

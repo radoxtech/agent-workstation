@@ -647,9 +647,40 @@ class SSHRelay:
                 proc.stdin.close()
 
         sniff = FetchSniffer() if (self.s.clone_events and client.push and service == "git-upload-pack") else None
-        await asyncio.gather(_pipe(reader, proc.stdin, close_stdin, sniff), _pipe(proc.stdout, writer))
-        stderr = (await proc.stderr.read()).decode("utf-8", "replace").strip()
-        code = await proc.wait()
+        answered = False
+
+        async def answers() -> None:
+            nonlocal answered
+            while chunk := await proc.stdout.read(65536):
+                answered = True
+                writer.write(chunk)
+                await writer.drain()
+
+        # ssh decides when it is over. Waiting for the client's side too would hang when ssh
+        # fails: git keeps its side open until it gets an answer.
+        upstream = asyncio.create_task(_pipe(reader, proc.stdin, close_stdin, sniff))
+        errors = asyncio.create_task(proc.stderr.read())
+        try:
+            await answers()
+        except ConnectionError:
+            pass                                     # the client is gone
+        finally:
+            upstream.cancel()
+            await asyncio.gather(upstream, return_exceptions=True)
+            try:
+                code = await asyncio.wait_for(proc.wait(), 10)
+            except asyncio.TimeoutError:
+                proc.kill()
+                code = await proc.wait()
+        stderr = (await errors).decode("utf-8", "replace").strip()
+        if code != 0 and not answered:
+            # A git "ERR" packet, which git shows as "remote error: ...".
+            text = f"ERR git-proxy: GitHub: {(stderr.splitlines() or ['no answer'])[-1][:200]}".encode()
+            try:
+                writer.write(b"%04x" % (len(text) + 4) + text)
+                await writer.drain()
+            except ConnectionError:
+                pass
         writer.close()
         trace.status = "ok" if code == 0 else "error"
         trace.upstream_error = code == 255          # ssh itself could not talk to GitHub

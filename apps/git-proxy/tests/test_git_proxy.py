@@ -210,6 +210,39 @@ def test_end_to_end_relay_with_real_client(tmp_path, short_dir):
     assert out.endswith(b"GOT PACK-DATA")
 
 
+@pytest.mark.parametrize("service", ["git-upload-pack", "git-receive-pack"])
+def test_a_failing_ssh_ends_the_session_with_its_reason(tmp_path, short_dir, service):
+    """git keeps its side open while it waits, so the relay must not wait for git."""
+    fake_ssh = tmp_path / "ssh"
+    fake_ssh.write_text("#!/bin/sh\necho 'git@github.com: Permission denied (publickey).' >&2\nexit 255\n")
+    fake_ssh.chmod(0o755)
+    (tmp_path / "token").write_text(PUSH_TOKEN)
+    sock = str(short_dir / "s")
+
+    async def scenario():
+        server = await asyncio.start_unix_server(SSHRelay(settings()).handle, sock)
+        env = dict(os.environ, GIT_PROXY_SSH_ADDR=sock, GIT_PROXY_TOKEN_FILE=str(tmp_path / "token"),
+                   GIT_SSH_COMMAND=f"{sys.executable} -m git_proxy.ssh_client", GIT_SSH_VARIANT="ssh",
+                   PYTHONPATH=os.pathsep.join(sys.path))
+        command = (["git", "ls-remote", "git@github.com:example-org/search-mcp.git"] if service == "git-upload-pack" else
+                   [sys.executable, "-m", "git_proxy.ssh_client", "git@github.com", f"{service} 'example-org/search-mcp.git'"])
+        proc = await asyncio.create_subprocess_exec(*command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                                    stderr=subprocess.PIPE, env=env)       # stdin stays open
+        out, err = await asyncio.wait_for(asyncio.gather(proc.stdout.read(), proc.stderr.read()), 10)
+        await proc.wait()
+        server.close()
+        return out + err
+
+    old_path = os.environ["PATH"]
+    os.environ["PATH"] = f"{tmp_path}:{old_path}"
+    try:
+        out = run(scenario())
+    finally:
+        os.environ["PATH"] = old_path
+    assert b"git-proxy: GitHub: git@github.com: Permission denied (publickey)." in out
+    assert b"Fatal Python error" not in out
+
+
 def test_end_to_end_refusal_reaches_git(tmp_path, short_dir):
     token_file = tmp_path / "token"
     token_file.write_text(FETCH_TOKEN)

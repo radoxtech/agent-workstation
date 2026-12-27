@@ -26,6 +26,8 @@ llm_proxy_upstreams:
     prefix: /openrouter/api/v1
     base_url: https://openrouter.ai/api/v1
     key: OPENROUTER_API_KEY
+    # Agents add the host to the name: z-ai/glm-5.3-flash@<host>. For other ways to
+    # allow models see apps/llm-proxy/README.md.
     pin_models: [z-ai/glm-5.3-flash]
     routes: [chat/completions, models]
 

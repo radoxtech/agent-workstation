@@ -146,9 +146,10 @@ More in [SECURITY.md](SECURITY.md).
 
 ## Status
 
-Early. The proxies have automated tests. The Ansible roles are new and **have not yet been
-run on a clean machine**, so try them on one you can reinstall. Next: a minimal agent
-container that uses the proxies.
+Early. The proxies have automated tests. The Ansible playbook has been tested on clean virtual
+machines with Ubuntu 24.04 on arm64: installation, changes, removal, SSH, firewall and both
+rollbacks. **Not tested yet:** x86_64, newer Ubuntu releases and the Tailscale roles. Try it first
+on a machine you can reinstall. Next: a minimal agent container that uses the proxies.
 
 ## Contributing
 

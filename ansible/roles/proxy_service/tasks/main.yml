@@ -19,17 +19,17 @@
     path: "/etc/{{ proxy_service_name }}"
     state: directory
     owner: root
-    group: root
-    mode: "0755"
+    group: "{{ proxy_service_name }}"
+    mode: "0750"
 
-# Readable by everyone on purpose: it holds hashes and file names, no secrets.
+# No secrets, but agents need not know each other's repositories and chats.
 - name: "Write the configuration - {{ proxy_service_name }}"
   ansible.builtin.copy:
     dest: "/etc/{{ proxy_service_name }}/config.json"
     content: "{{ proxy_service_config | to_nice_json(indent=2) }}\n"
     owner: root
-    group: root
-    mode: "0644"
+    group: "{{ proxy_service_name }}"
+    mode: "0640"
 
 - name: "Look for the service - {{ proxy_service_name }}"
   ansible.builtin.stat:

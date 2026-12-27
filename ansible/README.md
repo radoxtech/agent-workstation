@@ -82,6 +82,7 @@ ansible-playbook playbook.yml -K --check --diff
 
 On a new machine this preview is incomplete. Accounts, packages and services that do not exist yet
 cannot be compared, so some steps are skipped, and a step that builds on an earlier one may fail.
+`No package matching ... is available` only means that apt has not loaded its package lists yet.
 Wrong settings are still reported. From the second run on, the preview shows real differences. It
 builds the proxies in `.build/` on your computer, and changes nothing on the workstation.
 

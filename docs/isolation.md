@@ -134,7 +134,7 @@ A reboot within those 3 minutes cancels the timer and keeps the new settings.
 
 UFW uses the first rule that matches. The role therefore rebuilds all rules from one ordered list:
 
-1. SSH from `ssh_allowed_sources`; Tailscale, if enabled.
+1. SSH from `ssh_allowed_sources`, and its answers; Tailscale, if enabled.
 2. The exceptions for outgoing traffic: DNS servers, DHCP, Tailscale's own packets.
 3. The blocked ranges, `firewall_egress_deny_cidrs`.
 

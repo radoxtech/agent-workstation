@@ -3,6 +3,10 @@
    answers on established connections always pass. #}
 {% for source in ssh_allowed_sources %}
 allow in proto tcp from {{ source }} to any port {{ firewall_ssh_port }} comment ssh
+{# For the SSH sessions that are open when the firewall is switched on: the kernel has not
+   tracked them, so an answer looks like a new connection and would meet the denies below.
+   Only root can send from this port. #}
+allow out proto tcp from any port {{ firewall_ssh_port }} to {{ source }} comment ssh-answers
 {% endfor %}
 {% if tailscale_enabled | bool %}
 {# Who may connect over Tailscale is decided by the tailnet policy. #}
