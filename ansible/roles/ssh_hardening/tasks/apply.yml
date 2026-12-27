@@ -53,7 +53,7 @@
 # "try": with socket activation sshd may not be running, and then reads the new file at its start.
 # Only while the rollback is armed: if this run was held up for so long that the timer has
 # already run, nothing would undo a mistake, so the previous file is put back here.
-- name: Load the SSH settings
+- name: Load the SSH settings  # noqa: command-instead-of-module
   ansible.builtin.shell: |
     systemctl is-active --quiet {{ ssh_hardening_rollback_unit | quote }}.timer || {
       {{ ssh_hardening_restore }}

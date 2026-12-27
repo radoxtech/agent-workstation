@@ -108,9 +108,9 @@
   when: not ansible_check_mode
 
 # Not a handler, for the reason in proxy_service/tasks/run.yml.
-- name: Check whether the app is older than its files
+- name: Check whether the app is older than its files  # noqa: risky-shell-pipe
   # No pipefail: a missing file makes stat fail, and that is fine here.
-  ansible.builtin.shell: |  # noqa: risky-shell-pipe
+  ansible.builtin.shell: |
     set -eu
     # In microseconds: the app starts within the same second as its files are written.
     started=$(date -d "$(systemctl show --timestamp=us+utc --property=ActiveEnterTimestamp --value antigravity)" +%s%6N)
@@ -129,7 +129,7 @@
 
 # systemd calls the service "started" even when the app cannot run, such as one for another
 # architecture, and then starts it again for ever.
-- name: Check that the app keeps running
+- name: Check that the app keeps running  # noqa: risky-shell-pipe
   ansible.builtin.shell: |
     set -eu
     restarts() { systemctl show --property=NRestarts --value antigravity; }

@@ -1,5 +1,6 @@
 ---
-- name: Look for a running rootful Docker
+# The systemd module cannot ask without failing on a unit that does not exist.
+- name: Look for a running rootful Docker  # noqa: command-instead-of-module
   ansible.builtin.command: systemctl is-active docker.service docker.socket containerd.service
   register: rootless_docker_rootful
   changed_when: false
