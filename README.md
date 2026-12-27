@@ -10,6 +10,7 @@
 
 <p align="center">
   <a href="#where-to-run-it">Where to run it</a> ·
+  <a href="#your-private-network">Private network</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#make-it-yours">Make it yours</a> ·
   <a href="#the-proxies">Proxies</a> ·
@@ -40,6 +41,32 @@ you turn it on, the network.
 
 The models can run at a provider such as OpenRouter, so the machine does not need a strong
 graphics card. Only [the proxies](#the-proxies) also run on their own, on Linux or macOS.
+
+## Your private network
+
+Your computer, your phone and the workstation can share a private network, wherever they are.
+It uses [Tailscale](https://tailscale.com), which connects them with end-to-end encryption
+(WireGuard). It is optional and off until you turn it on.
+
+```mermaid
+flowchart LR
+  computer["Your computer"] -->|SSH| workstation["Workstation<br/>with the agents"]
+  phone["Your phone"] -->|SSH| workstation
+  workstation -.-x|blocked| computer
+  workstation -.-x|blocked| phone
+```
+
+- **Reach it from anywhere,** also from your phone with an SSH app, without opening a port on your
+  router.
+- **One direction only.** Your devices reach just the ports you list, by default only SSH. The
+  workstation cannot open connections to your computer or phone. Tailscale's policy enforces this
+  outside the workstation, so it holds even if an agent takes the machine over.
+- **Closed to everybody else.** With the SSH and firewall settings turned on too, only your
+  devices and the addresses you list can reach the workstation.
+
+Tailscale alone does not limit anything: a new network lets every device reach every other one.
+The one-way rule comes from the policy in this repository, so set up both. The steps are in
+[Network isolation](docs/isolation.md). This part has [not been tested yet](#status) in this version.
 
 ## Why agents get no credentials
 
