@@ -176,13 +176,15 @@ More in [SECURITY.md](SECURITY.md).
 
 ## Status
 
-Early. The proxies have automated tests. The Ansible playbook has been tested on clean virtual
-machines with Ubuntu 24.04 on arm64: installation, changes, removal, SSH, firewall and both
-rollbacks. The agent in containers has been tested there too, with a scripted stand-in for the
-model. **Not tested yet:** the playbook on x86_64, which most PCs and many rented VMs use, on
-a physical computer or at a provider; newer Ubuntu releases, the Tailscale roles, and
-Antigravity beyond its display and viewer: the real app was never installed. Try it first on a
-machine you can reinstall.
+The design comes from a private setup that runs on a real x86_64 mini PC. This repository is a
+rewritten, general version of it, and still early. The proxies have automated tests.
+
+This version has been tested on clean virtual machines with Ubuntu 24.04 on arm64:
+installation, changes, removal, SSH, firewall and both rollbacks. The agent in containers has
+been tested there too, with a scripted stand-in for the model. **Not tested yet in this
+version:** x86_64, a physical computer, a VM at a provider, newer Ubuntu releases, the
+Tailscale roles, and Antigravity beyond its display and viewer: the real app was never
+installed. Try it first on a machine you can reinstall.
 
 ## Contributing
 
