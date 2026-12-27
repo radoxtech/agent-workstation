@@ -35,7 +35,7 @@ writes must carry a JSON object or form-encoded body (or none); anything else is
 refused. GitLab runs quick actions (``/approve``, ``/close``, ``/merge``, ...)
 found in a description or a note as their author, which would get round every
 check here, so a ``title``, ``description`` or ``body`` with a line that starts
-with ``/`` (after spaces or tabs, also inside code blocks) is refused with 403.
+with ``/`` (also behind odd whitespace or inside code blocks) is refused with 403.
 
 Full writes, only for clients with ``"api_write": true`` and only with
 ``gitlab.api_write_token`` (an identity that may merge in the repositories it is
@@ -150,6 +150,10 @@ MR_UPDATE_FIELDS = frozenset({"title", "description", "labels", "add_labels", "r
 _TEXT_FIELDS = ("title", "description", "body")
 # WHY not only spaces: bots trim any Unicode whitespace, so "\u00a0/merge" is a command to them.
 _QUICK_ACTION = re.compile(r"^[\s\x00-\x1f\x7f-\x9f\u00ad\u180e\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff]*/[A-Za-z_]")
+# GitLab may drop these (\r at least) before it looks for commands, so "/\rmerge" could be one too.
+_DROPPED = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u00ad\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]")
+# Names Rack reads as they are; it could turn "[body]" or " body" into "body".
+_FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[A-Za-z0-9_]*\])*")
 # Writes that change what lands on a branch or count towards it: only in gitlab.merge_groups.
 _MERGE_ROUTES = {"PUT": re.compile(rf"/api/v4/projects/{_PROJECT}/merge_requests/\d+/(?:merge|rebase)"),
                  "POST": re.compile(rf"/api/v4/projects/{_PROJECT}/merge_requests/\d+/approve")}
@@ -307,6 +311,21 @@ def request_fields(body: bytes, content_type: str, query: str) -> Optional[Dict[
     return None
 
 
+def clear_names(fields: Dict[str, list]) -> bool:
+    """Whether GitLab cannot read a field name differently than the checks here do."""
+    return all(_FIELD_NAME.fullmatch(name) and (name in _TEXT_FIELDS or name.split("[", 1)[0] not in _TEXT_FIELDS)
+               for name in fields)
+
+
+def checked_body(body: bytes, content_type: str) -> bytes:
+    """A body that request_fields has read, in a form GitLab cannot split differently.
+
+    Rack may also separate form fields at ";" and drop spaces before a name, so a form is encoded anew."""
+    if content_type.split(";", 1)[0].strip().lower() != "application/x-www-form-urlencoded" or not body.strip():
+        return body
+    return urlencode(parse_qsl(body.decode("utf-8"), keep_blank_values=True, strict_parsing=True)).encode()
+
+
 def update_fields(body: bytes, content_type: str, query: str) -> Optional[set]:
     """The names of the fields a merge-request update sets, or None when the body cannot be read."""
     fields = request_fields(body, content_type, query)
@@ -317,7 +336,9 @@ def has_quick_action(fields: Dict[str, list]) -> bool:
     """Whether a title, description or note body has a line GitLab could run as a quick action."""
     for name in _TEXT_FIELDS:
         for value in fields.get(name, []):
-            if not isinstance(value, str) or any(_QUICK_ACTION.match(line) for line in value.splitlines()):
+            if not isinstance(value, str):
+                return True
+            if any(_QUICK_ACTION.match(line) for text in (value, _DROPPED.sub("", value)) for line in text.splitlines()):
                 return True
     return False
 
@@ -711,6 +732,7 @@ class GitLabAPI:
                 logger.info("project creation by %s refused: %s", name, why)
                 await refuse(403, f"project creation refused: {why}", "field_not_allowed")
                 return
+            body = checked_body(body or b"", headers.get("content-type", ""))
             logger.info("project creation by %s allowed: %s", name, fields.get("path", fields.get("name"))[0])
         if auto is not None:
             project_name = await self._project_path(pid) or pid
@@ -754,6 +776,10 @@ class GitLabAPI:
             if has_quick_action(fields):
                 await refuse(403, "quick actions are not allowed here (a line may not start with '/')", "quick_action")
                 return
+            if not clear_names(fields):
+                await refuse(403, "a field name is not allowed here", "field_not_allowed")
+                return
+            body = checked_body(body, headers.get("content-type", ""))
 
         out = {k: v for k, v in headers.items() if k in _PASS_REQUEST}
         if body is not None and headers.get("content-type"):

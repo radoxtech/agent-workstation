@@ -1709,3 +1709,48 @@ def test_load_settings_reads_project_groups_and_api_projects(tmp_path):
     p.write_text(json.dumps(cfg))
     with pytest.raises(Exception):
         load_settings(str(p))
+
+
+# --- text and forms that GitLab could read differently ---------------------------
+FORM = "application/x-www-form-urlencoded"
+
+
+@pytest.mark.parametrize("text", ["/\rmerge", "ok\n/\rmerge", "/m\rerge", "/\u200bmerge", "\r/\r\rclose"])
+def test_creator_cannot_split_a_quick_action(text):
+    app, up = create_app()
+    for tail, method, field in [("/12/notes", "POST", "body"), ("/12", "PUT", "description")]:
+        for body, ctype, query in [(json.dumps({field: text}).encode(), "application/json", b""),
+                                   (urlencode_body({field: text}), FORM, b""), (b"", "", urlencode_body({field: text}))]:
+            assert asyncio.run(mr_call(app, method, MR + tail, body, ctype=ctype, query=query))[0] == 403
+    assert writes(up) == []
+
+
+@pytest.mark.parametrize("name", ["[body]", " body", "body[]", "body[x]", "[body", "bo\0dy", ""])
+def test_creator_field_names_must_be_unambiguous(name):
+    app, up = create_app()
+    for body, ctype, query in [(json.dumps({name: "/merge"}).encode(), "application/json", b""),
+                               (urlencode_body({name: "/merge"}), FORM, b""), (b"", "", urlencode_body({name: "/merge"}))]:
+        for method, tail in [("POST", "/12/notes"), ("PUT", "/12/notes/77")]:
+            assert asyncio.run(mr_call(app, method, MR + tail, body, ctype=ctype, query=query))[0] == 403
+    assert writes(up) == []
+
+
+def test_creator_forms_reach_gitlab_as_they_were_checked():
+    app, up = create_app()
+    for method, tail, body, sent in [
+            ("POST", "/12/notes", b"body=ok;body=/merge", b"body=ok%3Bbody%3D%2Fmerge"),
+            ("PUT", "/12", b"title=x;state_event=close", b"title=x%3Bstate_event%3Dclose"),
+            ("POST", "/12/discussions", "body=zażółć\n&position[new_line]=3".encode(),
+             b"body=za%C5%BC%C3%B3%C5%82%C4%87%0A&position%5Bnew_line%5D=3")]:
+        assert asyncio.run(mr_call(app, method, MR + tail, body, ctype=FORM))[0] == 200
+        assert writes(up)[-1].content == sent
+    n = len(writes(up))
+    assert asyncio.run(mr_call(app, "POST", MR + "/12/notes", b"body=ok& body=/merge", ctype=FORM))[0] == 403
+    assert len(writes(up)) == n
+
+
+def test_a_project_stays_private_whatever_its_description():
+    app, up = projects_app()
+    body = b"name=x&namespace_id=1234567&visibility=private&description=a;visibility=public"
+    assert asyncio.run(projects_call(app, "POST", "/api/v4/projects", body=body, ctype=FORM)) == 200
+    assert up.requests[-1].content.endswith(b"&description=a%3Bvisibility%3Dpublic")
