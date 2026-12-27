@@ -77,7 +77,9 @@ def test_client_keeps_its_privacy_settings_on_a_pinned_model():
 @pytest.mark.parametrize("extra", [
     {"preset": "x"}, {"plugins": [{"id": "web"}]}, {"web_search_options": {}},
     {"tools": [{"type": "openrouter:image_generation", "parameters": {"model": "other/model"}}]},
-    {"tools": {"type": "function"}},
+    {"tools": {"type": "function"}}, {"tools": [{"type": None}]}, {"tools": [{"type": "web_search_20250305"}]},
+    {"tools": [{"type": "code_execution_20250825"}]}, {"tools": [{"type": "mcp_toolset", "mcp_server_name": "x"}]},
+    {"tools": [{"type": "x_bash_20250124"}]}, {"mcp_servers": [{"type": "url", "url": "https://mcp.example"}]},
 ])
 def test_what_the_provider_runs_itself_is_refused(extra):
     rec = Recorder()
@@ -86,9 +88,13 @@ def test_what_the_provider_runs_itself_is_refused(extra):
     assert rec.requests == []
 
 
-def test_function_tools_pass():
+@pytest.mark.parametrize("tool", [
+    {"type": "function", "function": {"name": "f"}}, {"name": "f", "input_schema": {}}, {"type": "custom", "name": "f"},
+    {"type": "bash_20250124", "name": "bash"}, {"type": "text_editor_20250728", "name": "str_replace_based_edit_tool"},
+])
+def test_tools_the_client_runs_pass(tool):
     rec = Recorder()
-    body = {**json.loads(chat("z-ai/glm-5.3-flash@wafer")), "tools": [{"type": "function", "function": {"name": "f"}}]}
+    body = {**json.loads(chat("z-ai/glm-5.3-flash@wafer")), "tools": [tool], "mcp_servers": []}
     assert post(rec, json.dumps(body).encode())[0] == 200
 
 

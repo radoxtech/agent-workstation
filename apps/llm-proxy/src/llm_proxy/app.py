@@ -95,6 +95,8 @@ _PASS_REQUEST = {"content-type", "accept"}
 _ROUTING = ("order", "only", "ignore", "sort", "allow_fallbacks")
 # Tools that the client runs itself. A provider runs, and bills, every other type.
 _CLIENT_TOOLS = ("function", "custom")
+# Anthropic's own tool types that the client runs too; they end in a version, such as bash_20250124.
+_CLIENT_TOOL = re.compile(r"(?:bash|text_editor|computer|memory|browser_toolset)_[a-z0-9_]+")
 _SEGMENT = re.compile(r"^[A-Za-z0-9._-]+$")
 _TAILNET = ipaddress.ip_network("100.64.0.0/10")
 # An OpenRouter host tag: "wafer", "wafer/nvfp4", "alibaba/us-east-1".
@@ -131,14 +133,18 @@ def _server_side(body: dict) -> str:
     """The field that makes the provider run something itself, or ""."""
     if body.get("web_search_options") is not None:      # {} also turns the search on
         return "web_search_options"
-    for name in ("preset", "plugins"):
+    for name in ("preset", "plugins", "mcp_servers"):   # Anthropic calls the mcp_servers itself
         if body.get(name):
             return name
     tools = body.get("tools") or []
-    if not isinstance(tools, list) or not all(isinstance(t, dict) and t.get("type", "function") in _CLIENT_TOOLS
+    if not isinstance(tools, list) or not all(isinstance(t, dict) and _client_tool(t.get("type", "function"))
                                               for t in tools):
         return "tools"
     return ""
+
+
+def _client_tool(kind: object) -> bool:
+    return isinstance(kind, str) and (kind in _CLIENT_TOOLS or _CLIENT_TOOL.fullmatch(kind) is not None)
 
 
 @dataclass

@@ -145,9 +145,12 @@ The alias's fields win over the client's. Logs and telemetry keep the alias.
 `data_collection` and `zdr`. The bare id, without a host, is refused.
 
 A request with OpenRouter's `models` field (its fallback list) answers 403 on every upstream
-that checks models, because it would get around the list. So does everything OpenRouter runs itself:
-`preset`, `plugins`, `web_search_options` and tools of another type than `function` or `custom`. They can
-call, and bill, other models. Allow them with `"server_tools": true` on the upstream.
+that checks models, because it would get around the list. So does what a provider runs itself:
+`preset`, `plugins`, `web_search_options`, `mcp_servers` and server-side tools. They can call, and bill,
+other models, or send data to other servers. Allow them with `"server_tools": true` on the upstream.
+
+Tools that the client runs pass: type `function` or `custom`, no type, and Anthropic's `bash_*`,
+`text_editor_*`, `computer_*`, `memory_*` and `browser_toolset_*`.
 
 ### Service tiers
 
