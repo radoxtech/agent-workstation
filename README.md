@@ -5,11 +5,13 @@
 <p align="center">
   A server that <b>keeps AI agents off your personal computer</b>.<br>
   Set it up on a spare machine or a rented VM, build your own harness on it,<br>
-  and never give the agents your credentials.
+  and never give the agents your credentials.<br>
+  Everything is code, set up with <b>Ansible</b>: repeatable, auditable, secure by default.
 </p>
 
 <p align="center">
   <a href="#where-to-run-it">Where to run it</a> ·
+  <a href="#everything-is-code">Everything is code</a> ·
   <a href="#your-private-network">Private network</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#make-it-yours">Make it yours</a> ·
@@ -41,6 +43,19 @@ you turn it on, the network.
 
 The models can run at a provider such as OpenRouter, so the machine does not need a strong
 graphics card. Only [the proxies](#the-proxies) also run on their own, on Linux or macOS.
+
+## Everything is code
+
+You do not set the server up by hand. [Ansible](ansible/README.md) does it from your computer, and
+what it does is in this repository.
+
+- **Repeatable.** Run the playbook again at any time: it changes only what differs from your
+  settings. If the machine breaks or you move to another one, run it there.
+- **Auditable.** You and your coding agent can read every step before it runs, `--check --diff`
+  shows what would change, and git keeps the history of the code.
+- **Secure by default.** Agents get no sudo and only the access you list. The proxies' Python packages
+  are pinned and verified by hash. Your real keys stay in your encrypted [wallet](wallet/README.md),
+  never in the code, and each proxy gets only its own.
 
 ## Your private network
 
