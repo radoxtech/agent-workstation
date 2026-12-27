@@ -3,11 +3,13 @@
 </p>
 
 <p align="center">
-  A foundation for running AI agents <b>without giving them your credentials</b>.<br>
-  Clone it, open it in your own coding agent and make it yours.
+  A server that <b>keeps AI agents off your personal computer</b>.<br>
+  Set it up on a spare machine or a rented VM, build your own harness on it,<br>
+  and never give the agents your credentials.
 </p>
 
 <p align="center">
+  <a href="#where-to-run-it">Where to run it</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#make-it-yours">Make it yours</a> ·
   <a href="#the-proxies">Proxies</a> ·
@@ -17,6 +19,29 @@
 </p>
 
 ---
+
+An agent on your personal computer can reach what you can: your files, your browser sessions,
+your keys. Here the agents get a separate server instead. It holds none of your private files
+and keeps working when you close your laptop. You manage it from your own computer over SSH,
+and you decide which agents, models and tools run on it.
+
+## Where to run it
+
+Any spare machine that runs Ubuntu 24.04 or newer. **Not your main computer**: the agents should
+not share a machine with your private files, and the playbook changes accounts, Docker and, if
+you turn it on, the network.
+
+| Machine | Good to know |
+|---|---|
+| **A spare PC** | reinstall it first, so that nothing private is left on it |
+| **An old laptop** | one you no longer use every day. Reinstall it too, and set it to stay awake with the lid closed; the playbook does not do that for you |
+| **A mini PC** | small and quiet enough to leave on all the time |
+| **A VM from a provider** | nothing to buy, and nothing in your home network. Its SSH may be open to the internet, so read [Network isolation](docs/isolation.md) first and keep the provider's console at hand |
+
+The models can run at a provider such as OpenRouter, so the machine does not need a strong
+graphics card. Only [the proxies](#the-proxies) also run on their own, on Linux or macOS.
+
+## Why agents get no credentials
 
 An agent that reads a web page can be talked into leaking whatever it can read. So the agents
 here never hold a real API key, git token or bot token. Each one gets a local token that is
@@ -108,7 +133,8 @@ agents:
 [llm-proxy](apps/llm-proxy#quick-start) · [git-proxy](apps/git-proxy#quick-start) ·
 [telegram-proxy](apps/telegram-proxy#quick-start)
 
-**Or set up a separate machine for your agents** with [Ansible](ansible/README.md).
+**Or set up the whole workstation** on [a machine of your choice](#where-to-run-it) with
+[Ansible](ansible/README.md).
 
 ## A whole workstation
 
@@ -153,9 +179,10 @@ More in [SECURITY.md](SECURITY.md).
 Early. The proxies have automated tests. The Ansible playbook has been tested on clean virtual
 machines with Ubuntu 24.04 on arm64: installation, changes, removal, SSH, firewall and both
 rollbacks. The agent in containers has been tested there too, with a scripted stand-in for the
-model. **Not tested yet:** x86_64, newer Ubuntu releases, the Tailscale roles, and Antigravity
-beyond its display and viewer: the real app was never installed. Try it first on a machine you
-can reinstall.
+model. **Not tested yet:** the playbook on x86_64, which most PCs and many rented VMs use, on
+a physical computer or at a provider; newer Ubuntu releases, the Tailscale roles, and
+Antigravity beyond its display and viewer: the real app was never installed. Try it first on a
+machine you can reinstall.
 
 ## Contributing
 
