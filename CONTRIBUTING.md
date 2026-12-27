@@ -12,5 +12,12 @@
    uv pip compile pyproject.toml --generate-hashes --universal --python-version 3.12 -o requirements.lock
    ```
 
+CI runs only light checks: the tests, the linters and a secret scan. Before a release, and after a change that they
+cannot judge, also run on your own computer:
+
+- the tests on the newest Python, on macOS as well as Linux: `uv run --python 3.14 pytest`
+- the playbook on a clean Ubuntu virtual machine, twice: the second run must report `changed=0`
+- the agent's containers, with one task that reads a page and writes a file
+
 Never put a real token, key, chat id, host name or private address in code, tests or docs.
 Use obvious placeholders such as `acme`, `example-org` and `100.64.0.10`. CI scans for secrets.

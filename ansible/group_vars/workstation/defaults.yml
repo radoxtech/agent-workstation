@@ -70,6 +70,9 @@ antigravity_url: ""
 antigravity_sha256: ""
 antigravity_memory: 8G
 antigravity_display_size: 1600x1000
+# Seconds that a view waits for a viewer, and its longest duration.
+antigravity_view_timeout: 120
+antigravity_view_limit: 1800
 
 # --- System ---------------------------------------------------------------------------------
 base_unattended_upgrades: true
@@ -86,10 +89,19 @@ tailscale_authkey: "{{ lookup('ansible.builtin.env', 'TAILSCALE_AUTHKEY') }}"
 ssh_allowed_sources: []
 # Key-only SSH, one admin account, only from ssh_allowed_sources and Tailscale.
 ssh_hardening_enabled: false
+# Only with ansible_connection=local: the account that may log in. Over SSH it is always the one
+# that Ansible logs in with.
+ssh_admin_user: ""
 
 # firewall_enabled shows the rules; nothing changes without -e firewall_apply=true.
 firewall_enabled: false
 firewall_apply: false
+# The port sshd listens on.
+firewall_ssh_port: 22
+# With Tailscale: may this machine open connections to your other tailnet devices?
+# false blocks that here too, even if the tailnet policy is missing or too wide.
+# true leaves the decision to the tailnet policy.
+firewall_tailscale_egress: false
 # DNS servers on the local network that stay reachable (usually the router).
 firewall_dns_servers: ["{{ ansible_facts['default_ipv4']['gateway'] }}"]
 # Agents and containers cannot open connections to these ranges.
@@ -100,3 +112,17 @@ firewall_egress_deny_cidrs:
   - 169.254.0.0/16
   - fe80::/10
   - fc00::/7
+
+# The policy of your tailnet, for playbook-tailscale-acl.yml.
+# Ports of the workstation that your own devices may reach. With another SSH port, change it here too.
+tailscale_acl_workstation_ports: [22]
+# What the workstation may reach in the tailnet, as "address:port". Empty = nothing.
+# Such an entry also needs firewall_tailscale_egress: true when the firewall is on.
+tailscale_acl_workstation_allow: []
+# Your Tailscale login. Limits access to the workstation to you and adds a test for it.
+# Empty = every member of the tailnet may reach the ports above.
+tailscale_acl_owner: ""
+# Tailscale addresses of your own devices. The policy's tests then prove that the
+# workstation cannot reach them on the ports below.
+tailscale_acl_protected: []
+tailscale_acl_protected_ports: [22, 80, 443, 445, 5900]

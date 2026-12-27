@@ -55,7 +55,7 @@ container limits what can go wrong, but not what the agent does to your reposito
 |---|---|---|
 | `agent_stack_fetch_mcp` | `true` | run the MCP server for web pages |
 | `agent_stack_internet` | `true` | `false`: the agent reaches the proxies and the MCP server, nothing else |
-| `agent_stack_workspace` | `/home/<account>/workspace` | the directory the agent works in |
+| `agent_stack_workspace` | `/home/<account>/workspace` | the directory the agent works in, inside the home of its account |
 | `agent_stack_memory`, `agent_stack_pids` | `8g`, `2000` | limits of the agent's container |
 
 With `agent_stack_internet: false` the agent cannot install packages. Add what your projects need to

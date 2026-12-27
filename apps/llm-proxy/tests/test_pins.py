@@ -3,6 +3,7 @@ import json
 
 import pytest
 
+from llm_proxy.app import ConfigError, load_clients, load_config
 from test_llm_proxy import Recorder, app_with, call, run
 
 OR = {"openrouter": {}}
@@ -58,3 +59,68 @@ def test_load_config_reads_pin_models(tmp_path):
                                               "pin_models": ["qwen/qwen3.8-flash"]}]}))
     _, ups = load_config(str(cfg))
     assert ups[0].pin_models == ["qwen/qwen3.8-flash"] and ups[0].pinned("qwen/qwen3.8-flash@alibaba")
+
+
+def post(rec, body):
+    return run(call(openrouter_app(rec), "POST", "/openrouter/api/v1/chat/completions", body, JSON))
+
+
+def test_client_keeps_its_privacy_settings_on_a_pinned_model():
+    rec = Recorder()
+    body = json.loads(chat("z-ai/glm-5.3-flash@wafer"))
+    body["provider"] = {"data_collection": "deny", "zdr": True, "only": ["evil"], "sort": "price"}
+    assert post(rec, json.dumps(body).encode())[0] == 200
+    assert json.loads(rec.bodies[0])["provider"] == {"data_collection": "deny", "zdr": True, "order": ["wafer"],
+                                                     "allow_fallbacks": False}
+
+
+@pytest.mark.parametrize("extra", [
+    {"preset": "x"}, {"plugins": [{"id": "web"}]}, {"web_search_options": {}},
+    {"tools": [{"type": "openrouter:image_generation", "parameters": {"model": "other/model"}}]},
+    {"tools": {"type": "function"}},
+])
+def test_what_the_provider_runs_itself_is_refused(extra):
+    rec = Recorder()
+    body = {**json.loads(chat("z-ai/glm-5.3-flash@wafer")), **extra}
+    assert post(rec, json.dumps(body).encode())[0] == 403
+    assert rec.requests == []
+
+
+def test_function_tools_pass():
+    rec = Recorder()
+    body = {**json.loads(chat("z-ai/glm-5.3-flash@wafer")), "tools": [{"type": "function", "function": {"name": "f"}}]}
+    assert post(rec, json.dumps(body).encode())[0] == 200
+
+
+def test_a_key_given_twice_is_refused():
+    rec = Recorder()
+    raw = b'{"model": "openai/expensive", "model": "z-ai/glm-5.3-flash@wafer", "messages": []}'
+    assert post(rec, raw)[0] == 400 and rec.requests == []
+
+
+def test_refusal_names_the_pinned_form():
+    answer = post(Recorder(), chat("z-ai/glm-5.3-flash"))
+    assert answer[0] == 403 and "z-ai/glm-5.3-flash@<host>" in str(answer)
+
+
+@pytest.mark.parametrize("key", ["routes", "models", "pin_models"])
+def test_an_empty_list_is_a_config_error(tmp_path, key):
+    cfg = tmp_path / "c.json"
+    cfg.write_text(json.dumps({"upstreams": [{"name": "a", "prefix": "/a", "base_url": "https://a.example", key: []}]}))
+    with pytest.raises(ConfigError, match="is empty"):
+        load_config(str(cfg))
+
+
+def test_clients_null_does_not_open_the_proxy(tmp_path):
+    cfg = tmp_path / "c.json"
+    cfg.write_text(json.dumps({"clients": None}))
+    with pytest.raises(ConfigError):
+        load_clients(str(cfg), [])
+
+
+def test_server_tools_must_be_a_boolean(tmp_path):
+    cfg = tmp_path / "c.json"
+    cfg.write_text(json.dumps({"upstreams": [{"name": "a", "prefix": "/a", "base_url": "https://a.example",
+                                              "server_tools": "false"}]}))
+    with pytest.raises(ConfigError, match="true or false"):
+        load_config(str(cfg))

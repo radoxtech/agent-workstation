@@ -43,7 +43,7 @@ tailscale_acl_protected: [100.64.0.10]     # your own devices, for the policy's 
 ansible-playbook playbook-tailscale-acl.yml
 ```
 
-This only writes `.build/tailscale-policy.hujson` (readable by you only). With an API access token in the environment
+This only writes `.build/tailscale-policy.hujson` at the top of the repository (readable by you only). With an API access token in the environment
 it also lets Tailscale check the policy and run its tests, downloads the policy in force and shows the difference:
 
 ```bash
@@ -69,7 +69,8 @@ the comparison and the upload, the upload is refused.
 | `tailscale_acl_workstation_ports` | `[22]` | ports of the workstation that your devices may reach |
 | `tailscale_acl_workstation_allow` | `[]` | what the workstation may reach, such as `100.64.0.10:8080` |
 | `tailscale_acl_owner` | `""` | your login; empty lets every member of the tailnet reach the workstation's ports |
-| `tailscale_acl_protected` | `[]` | your devices that the tests prove unreachable from the workstation |
+| `tailscale_acl_protected` | `[]` | your devices that the tests prove unreachable from the workstation, on the ports below |
+| `tailscale_acl_protected_ports` | `[22, 80, 443, 445, 5900]` | the ports those tests try; the policy itself blocks all of them |
 
 ### 2. Tailscale
 
@@ -95,12 +96,12 @@ ssh_hardening_enabled: true
 ssh_allowed_sources: [192.0.2.20]    # empty is fine with Tailscale
 ```
 
-After this, only the account that Ansible logs in with (or `ssh_admin_user`) can log in, only with a key, only from
-`ssh_allowed_sources` and Tailscale. Use a fixed address or a DHCP reservation, or a range such as `192.0.2.0/24`.
+After this, only the account that Ansible logs in with can log in, only with a key, only from `ssh_allowed_sources`
+and Tailscale. With `ansible_connection=local`, name the account in `ssh_admin_user`. Use a fixed address or a DHCP reservation, or a range such as `192.0.2.0/24`.
 
 ### 4. Firewall
 
-Set `firewall_enabled: true`. A normal run then only shows the rules, in order, and whether the loaded ones differ:
+Set `firewall_enabled: true`, and `firewall_ssh_port` if sshd does not listen on port 22. A normal run then only shows the rules, in order, and whether the loaded ones differ:
 
 ```bash
 ansible-playbook playbook.yml
@@ -115,6 +116,18 @@ ansible-playbook playbook.yml -e firewall_apply=true
 ```
 
 Do not put `firewall_apply: true` in your settings file. Then a changed rule is always shown before it is loaded.
+
+## Turning it off
+
+Setting a layer to `false` only makes later runs skip it. What it did stays, so that a run never opens the
+workstation by surprise. Set it to `false`, then run on the workstation:
+
+| Layer | Command |
+|---|---|
+| Firewall | `sudo ufw disable` |
+| SSH | `sudo rm /etc/ssh/sshd_config.d/00-agent-workstation.conf && sudo systemctl restart ssh` |
+| Tailscale | `sudo tailscale logout`; the SSH and firewall settings must allow another way in first |
+| Docker of an agent (`docker: false`); with the [agent in containers](agent.md) first run the playbook with `agent_stack_enabled: false` | `sudo systemctl --user -M agent@ disable --now docker` |
 
 ## What keeps you from locking yourself out
 
@@ -153,12 +166,12 @@ First wait 3 minutes, then try again, also from another allowed address. If it s
 
 | Problem | On the console |
 |---|---|
-| Firewall | `sudo ufw disable` |
+| Firewall | `sudo ufw disable`. It stays off until you apply it again with `-e firewall_apply=true` |
 | SSH refuses the login | `sudo rm /etc/ssh/sshd_config.d/00-agent-workstation.conf`, then `sudo systemctl restart ssh` |
 | Tailscale is not connected | `sudo tailscale status`, then `sudo tailscale up --force-reauth --advertise-tags=tag:workstation` |
-| Your computer's address changed | the firewall and SSH steps above, then correct `ssh_allowed_sources` and run the playbook again |
+| Your computer's address changed | the firewall and SSH steps above, then correct `ssh_allowed_sources` and run the playbook again with `-e firewall_apply=true` |
 
-If the tailnet policy is the problem, you do not need the workstation: paste the backup from `.build/` into
+If the tailnet policy is the problem, you do not need the workstation: paste the backup from `.build/` at the top of the repository into
 [the policy editor](https://login.tailscale.com/admin/acls/file).
 
 Useful to find the cause: `sudo ufw status verbose`, `sudo sshd -T | grep -i allowusers`, `sudo journalctl -u ssh -n 50`.

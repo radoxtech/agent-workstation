@@ -12,7 +12,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-from git_proxy.proxy import Client, GitHTTP, Settings, SSHRelay, classify_gitlab, load_settings
+from git_proxy.proxy import Client, GitHTTP, Settings, SSHRelay, classify_gitlab, load_settings, push_commands
+from git_proxy.gitlab_api import GitLabAPI
 from git_proxy.ssh_client import parse_args
 
 PUSH_TOKEN, FETCH_TOKEN = "agent-token", "ops-token"
@@ -100,8 +101,8 @@ def test_push_needs_push_right():
     assert run(call(app(rec), "GET", "/gitlab.com/acme/x.git/info/refs", q, FETCH_TOKEN))[0] == 403
     assert run(call(app(rec), "POST", "/gitlab.com/acme/x.git/git-receive-pack", b"", FETCH_TOKEN, b"x"))[0] == 403
     assert rec.requests == []
-    assert run(call(app(rec), "POST", "/gitlab.com/acme/x.git/git-receive-pack", b"", PUSH_TOKEN, b"pack"))[0] == 200
-    assert rec.bodies[0] == b"pack"
+    assert run(call(app(rec), "POST", "/gitlab.com/acme/x.git/git-receive-pack", b"", PUSH_TOKEN, b"0000PACK"))[0] == 200
+    assert rec.bodies[0] == b"0000PACK"
 
 
 @pytest.mark.parametrize("path,query,method", [
@@ -293,7 +294,7 @@ def test_successful_push_records_an_event(tmp_path):
     a = app(rec, events_dir=str(tmp_path))
     run(call(a, "GET", "/gitlab.com/acme/media-tools.git/info/refs", b"service=git-receive-pack", PUSH_TOKEN))
     assert events(tmp_path) == []                                   # the ref advertisement is not a push
-    run(call(a, "POST", "/gitlab.com/acme/media-tools.git/git-receive-pack", b"", PUSH_TOKEN, b"pack"))
+    run(call(a, "POST", "/gitlab.com/acme/media-tools.git/git-receive-pack", b"", PUSH_TOKEN, b"0000PACK"))
     [ev] = events(tmp_path)
     assert ev["host"] == "gitlab.com" and ev["repo"] == "acme/media-tools" and ev["client"] == "opencode"
     assert not [p for p in tmp_path.iterdir() if p.name.startswith(".")]   # no temp files left
@@ -304,14 +305,14 @@ def test_fetch_and_refused_push_record_nothing(tmp_path):
     rec = Recorder()
     a = app(rec, events_dir=str(tmp_path))
     run(call(a, "POST", "/gitlab.com/acme/x.git/git-upload-pack", b"", FETCH_TOKEN, b"want"))
-    run(call(a, "POST", "/gitlab.com/acme/x.git/git-receive-pack", b"", FETCH_TOKEN, b"pack"))
+    run(call(a, "POST", "/gitlab.com/acme/x.git/git-receive-pack", b"", FETCH_TOKEN, b"0000PACK"))
     assert events(tmp_path) == []
 
 
 def test_unwritable_events_dir_does_not_fail_the_push(tmp_path):
     rec = Recorder()
     status = run(call(app(rec, events_dir=str(tmp_path / "missing")), "POST",
-                      "/gitlab.com/acme/x.git/git-receive-pack", b"", PUSH_TOKEN, b"pack"))[0]
+                      "/gitlab.com/acme/x.git/git-receive-pack", b"", PUSH_TOKEN, b"0000PACK"))[0]
     assert status == 200
 
 
@@ -357,7 +358,7 @@ def test_sniffer_reads_gzip_bodies_and_gives_up_on_big_ones():
 
 def test_push_events_carry_their_type(tmp_path):
     a = app(Recorder(), events_dir=str(tmp_path), clone_events=True)
-    run(call(a, "POST", "/gitlab.com/acme/x.git/git-receive-pack", b"", PUSH_TOKEN, b"pack"))
+    run(call(a, "POST", "/gitlab.com/acme/x.git/git-receive-pack", b"", PUSH_TOKEN, b"0000PACK"))
     assert [e["type"] for e in events(tmp_path)] == ["push"]
 
 
@@ -1009,11 +1010,114 @@ def test_creator_may_write_slashes_inside_lines(text):
     assert status == 200 and writes(up)[-1].headers["private-token"] == "glpat-developer"
 
 
-def test_writer_quick_actions_are_left_to_gitlab():
-    """api_write keeps full writes: its token is Maintainer only in the merge groups (GitLab refuses the rest)."""
+@pytest.mark.parametrize("text", ["/approve", "/merge", "fine\n/merge"])
+def test_writer_quick_actions_pass_only_in_the_merge_groups(text):
+    body = json.dumps({"body": text}).encode()
+    app, up = create_app(gitlab_merge_groups=["acme/"])
+    assert asyncio.run(mr_call(app, "POST", APP_MR + "/12/notes", body, token=WRITE_TOKEN))[0] == 200
+    app, up = create_app(gitlab_merge_groups=[])
+    for method, tail in (("POST", "/12/notes"), ("POST", "/12/discussions"), ("PUT", "/12/notes/3")):
+        assert asyncio.run(mr_call(app, method, APP_MR + tail, body, token=WRITE_TOKEN))[0] == 403
+    assert asyncio.run(mr_call(app, "POST", APP_MR + "/12/notes", b'{"body": "ok"}', token=WRITE_TOKEN))[0] == 200
+    assert len(writes(up)) == 1
+
+
+@pytest.mark.parametrize("extra", ["state_event", "assignee_ids", "milestone_id", "merge_after"])
+def test_creator_opens_with_known_fields_only(extra):
     app, up = create_app()
-    status, _ = asyncio.run(mr_call(app, "POST", MR + "/12/notes", b'{"body": "/approve"}', token=WRITE_TOKEN))
-    assert status == 200 and writes(up)[-1].headers["private-token"] == "glpat-maintainer"
+    body = {"source_branch": "x", "target_branch": "main", "title": "x"}
+    assert asyncio.run(mr_call(app, "POST", APP_MR, json.dumps({**body, extra: 1}).encode()))[0] == 403
+    assert writes(up) == []
+    assert asyncio.run(mr_call(app, "POST", APP_MR, json.dumps({**body, "squash": True}).encode()))[0] == 200
+
+
+@pytest.mark.parametrize("token", [CREATE_TOKEN, WRITE_TOKEN])
+@pytest.mark.parametrize("target", ["other/project", True, "999x", [5], -1])
+def test_merge_request_into_another_project_is_refused(token, target):
+    app, up = create_app()
+    body = {"source_branch": "x", "target_branch": "main", "title": "x", "target_project_id": target}
+    assert asyncio.run(mr_call(app, "POST", APP_MR, json.dumps(body).encode(), token=token))[0] == 403
+    assert writes(up) == []
+
+
+def test_runner_registration_token_never_reaches_the_client():
+    def answer(request):
+        return httpx.Response(200, json={"id": 1, "runners_token": "GR-secret", "x": [{"runners_token": "GR-secret"}],
+                                         "path_with_namespace": "acme/webapp"})
+    settings = Settings(clients={h(API_TOKEN): Client("reader", False, api=True)}, gitlab_groups=["acme"],
+                        api_token="glpat-read")
+    app = GitLabAPI(settings, client=httpx.AsyncClient(transport=httpx.MockTransport(answer)))
+    status, body = asyncio.run(mr_call(app, "GET", "/api/v4/projects/acme%2Fwebapp", token=API_TOKEN))
+    assert status == 200 and b"GR-secret" not in body and json.loads(body)["id"] == 1
+
+
+def test_secret_answer_is_asked_for_and_accepted_only_uncompressed():
+    seen = []
+
+    def answer(request):
+        seen.append(request)
+        return httpx.Response(200, stream=httpx.ByteStream(b"compressed"),
+                              headers={"content-type": "application/json", "content-encoding": "br"})
+    settings = Settings(clients={h(API_TOKEN): Client("reader", False, api=True)}, gitlab_groups=["acme"],
+                        api_token="glpat-read")
+    app = GitLabAPI(settings, client=httpx.AsyncClient(transport=httpx.MockTransport(answer)))
+    status, body = asyncio.run(mr_call(app, "GET", "/api/v4/projects/acme%2Fwebapp", token=API_TOKEN))
+    assert status == 502 and b"compressed" not in body and seen[0].headers["accept-encoding"] == "identity"
+    # Artifacts and the like are passed on as they come.
+    status, body = asyncio.run(mr_call(app, "GET", "/api/v4/projects/acme%2Fwebapp/jobs/1/artifacts/a.json", token=API_TOKEN))
+    assert status == 200 and body == b"compressed"
+
+
+def test_quick_action_into_a_target_outside_the_merge_groups_is_refused():
+    app, up = create_app(gitlab_merge_groups=["acme/sandbox/"])
+
+    async def project_allowed(pid):
+        return True
+
+    async def merge_allowed(pid):
+        return pid != "5"
+    api = getattr(app, "api", app)
+    api._project_allowed, api._merge_allowed = project_allowed, merge_allowed
+    body = {"source_branch": "x", "target_branch": "main", "title": "x", "description": "/approve"}
+    for extra, status in (({"target_project_id": 5}, 403), ({"target_project_id": 6}, 200), ({}, 200)):
+        got = asyncio.run(mr_call(app, "POST", APP_MR, json.dumps({**body, **extra}).encode(), token=WRITE_TOKEN))[0]
+        assert got == status
+
+
+@pytest.mark.parametrize("token", [CREATE_TOKEN, WRITE_TOKEN])
+def test_unset_fields_may_be_null(token):
+    app, up = create_app(gitlab_merge_groups=[])
+    body = {"source_branch": "x", "target_branch": "main", "title": "x", "description": None, "target_project_id": None}
+    assert asyncio.run(mr_call(app, "POST", APP_MR, json.dumps(body).encode(), token=token))[0] == 200
+
+
+def pkt(line):
+    return b"%04x" % (len(line) + 4) + line
+
+
+REF = b"0" * 40 + b" " + b"1" * 40 + b" refs/heads/x"
+
+
+@pytest.mark.parametrize("body,ok", [
+    (pkt(REF + b"\0 report-status agent=git/2.51") + b"0000PACK", True),
+    (b"0000", True),
+    (pkt(REF + b"\0 report-status push-options agent=git/2.51") + b"0000" + pkt(b"merge_request.create") + b"0000", False),
+    (pkt(REF + b"\0report-status") + pkt(REF + b"\0push-options") + b"0000", False),
+    (pkt(REF + b"\0 push-options=1") + b"0000", False),
+    (pkt(b"push-cert\0push-options") + b"0000", False),
+    (pkt(REF + b"\0 report-status"), False),       # ends before the list is complete
+    (b"PACK", False), (b"", False), (b"0002", False),
+])
+def test_push_options_are_refused(body, ok):
+    rec = Recorder()
+    status = run(call(app(rec), "POST", "/gitlab.com/acme/x.git/git-receive-pack", b"", PUSH_TOKEN, body))[0]
+    assert status == (200 if ok else 403) and len(rec.requests) == int(ok)
+
+
+def test_push_list_is_found_whatever_the_chunks():
+    data = pkt(REF + b"\0 report-status push-options") + b"0000"
+    assert not any(push_commands(data[:n])[1] for n in range(len(REF)))
+    assert push_commands(data)[1]
 
 
 def urlencode_body(d):

@@ -46,9 +46,11 @@ cp settings.example.yml group_vars/workstation/settings.local.yml
 **2. Edit them.** Put the address and your admin account in `inventory.local.ini`. In
 `settings.local.yml`, say which agents exist and what each may use. Remove what you do not need:
 to run only llm-proxy, set `proxies: [llm-proxy]` and delete the git and Telegram parts, also
-under `vault_secrets`. All settings are in
+under `vault_secrets`, and `vault_github_ssh_key`. All settings are in
 [`defaults.yml`](group_vars/workstation/defaults.yml), and the formats are in the
-[README of each app](../apps).
+[README of each app](../apps). The playbook covers the upstreams, repositories, bots and the agents'
+rights. Telemetry, metrics, push events and the size and time limits of the apps are for running them
+without this playbook.
 
 Only **names** of secrets go into these files, never values.
 
@@ -57,13 +59,15 @@ Only **names** of secrets go into these files, never values.
 `age-plugin-se` (`brew install age age-plugin-se`):
 
 ```bash
+sudo install -d -o "$(id -un)" -m 700 /opt/agent-wallet
 ../wallet/wallet.sh init
 ../wallet/wallet.sh set OPENROUTER_API_KEY      # asks for the value; repeat for every name
 cp ../wallet/workstation-secrets.example.txt ../wallet/workstation-secrets.local.txt
 ```
 
 Then edit `workstation-secrets.local.txt`: it lists the names that may leave the wallet. Leave out
-the key named in `vault_github_ssh_key`, because the workstation makes that one itself.
+the key named in `vault_github_ssh_key`, because the workstation makes that one itself. More about the
+wallet, also what happens when you change a fingerprint, is in [its README](../wallet/README.md).
 
 On Linux, [`pass-export.sh`](../wallet/pass-export.sh) does the same for
 [pass](https://www.passwordstore.org). For that, add this to your settings:
@@ -84,7 +88,7 @@ On a new machine this preview is incomplete. Accounts, packages and services tha
 cannot be compared, so some steps are skipped, and a step that builds on an earlier one may fail.
 `No package matching ... is available` only means that apt has not loaded its package lists yet.
 Wrong settings are still reported. From the second run on, the preview shows real differences. It
-builds the proxies in `.build/` on your computer, and changes nothing on the workstation.
+builds the proxies on your computer, in `.build/` at the top of this repository, and changes nothing on the workstation.
 
 **5. Run it, with the secrets.**
 
@@ -140,8 +144,10 @@ curl --unix-socket $S/telegram-proxy/my-agent/bot-api.sock \
 | Answer | Meaning |
 |---|---|
 | 200 | works |
-| 401 | wrong local token |
-| 403 | the settings do not allow this |
+| 401 that names the proxy or a client token | wrong local token |
+| any other 401 | the provider refused the real credential: correct it in the wallet, then run with `-e vault_sync=true` |
+| 403 | the settings do not allow this, or the provider does not |
+| 404 from llm-proxy | no upstream has this path, or it is not in the upstream's `routes` |
 | 503 | the real credential is missing: check the wallet and its export list, then run with `-e vault_sync=true` |
 | `curl: (7)` | no access to the socket, or the service is not running |
 
@@ -192,6 +198,9 @@ runs as another user there cannot read them.
 
 For every change: edit `settings.local.yml`, then run `ansible-playbook playbook.yml -K`. Services
 restart only when their code, settings or secrets changed.
+
+A run does not undo everything that you switch off: the firewall, SSH hardening, Tailscale and an
+account's Docker keep running. [Turning it off](../docs/isolation.md#turning-it-off) says how to stop them.
 
 ### Add an agent
 
@@ -261,7 +270,8 @@ sudo deluser telegram-proxy
 sudo rm /var/lib/agent-vault/store/TELEGRAM_BOT_ALERTS    # the real token
 ```
 
-For git-proxy also remove `/usr/local/bin/git-proxy-ssh` and `/var/lib/git-proxy`.
+For git-proxy also set `vault_github_ssh_key: ""`, delete that key on GitHub, and remove
+`/usr/local/bin/git-proxy-ssh` and `/var/lib/git-proxy`.
 
 ## When something fails
 

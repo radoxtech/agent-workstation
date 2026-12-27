@@ -40,14 +40,14 @@
     mode: '0600'
     regenerate: never  # a new key would have to be added to GitHub again
   register: vault_github_key
-  when: vault_github_ssh_key | length > 0 and vault_store.stat.exists
+  when: "'git-proxy' in proxies and vault_github_ssh_key | length > 0 and vault_store.stat.exists"
 
 - name: Show the public key to add to GitHub
   ansible.builtin.debug:
     msg:
       - "Add this public key to GitHub (once), as a deploy key or to the agents' own account:"
       - "{{ vault_github_key.public_key | default('(generated in a real run)', true) }}"
-  when: vault_github_ssh_key | length > 0
+  when: "'git-proxy' in proxies and vault_github_ssh_key | length > 0"
 
 - name: Pin GitHub's SSH host key
   when: "'git-proxy' in proxies and git_proxy_github | length > 0"

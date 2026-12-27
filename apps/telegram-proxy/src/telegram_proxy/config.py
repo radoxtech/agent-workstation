@@ -66,6 +66,14 @@ NEVER_ALLOWED: FrozenSet[str] = frozenset({
 })
 NEVER_ALLOWED_PREFIXES = ("setmy", "deletemy")
 
+# Methods that reach somebody the request does not name as a chat, so a list of chats cannot limit them.
+UNCHECKED_RECIPIENT: FrozenSet[str] = frozenset({
+    "sendgift", "giftpremiumsubscription", "transfergift", "answerinlinequery", "answerwebappquery",
+    "answerguestquery", "savepreparedinlinemessage", "poststory", "repoststory",
+    "editstory", "deletestory", "deletebusinessmessages", "verifyuser", "removeuserverification",
+    "refundstarpayment", "edituserstarsubscription", "setuseremojistatus",
+})
+
 # Methods that take or redirect the bot's updates: one client per bot.
 UPDATE_METHODS: FrozenSet[str] = frozenset({"getupdates", "setwebhook", "deletewebhook"})
 
@@ -212,7 +220,12 @@ def parse(data: dict, bots_dir: Optional[Path] = None) -> Settings:
                     raise ConfigError(f"bot {bname}: clients {other} and {cname} both receive its updates "
                                       f"(getUpdates/setWebhook/deleteWebhook); Telegram has one consumer per bot")
                 updates_owner[files[bname]] = str(cname)
-            grants[bname] = Grant(bot=bname, methods=methods, chats=_chats(where, g["chats"]))
+            chats = _chats(where, g["chats"])
+            unlimited = sorted(methods & UNCHECKED_RECIPIENT)
+            if unlimited and chats is not None:
+                raise ConfigError(f"{where}: a list of chats cannot limit {', '.join(unlimited)}; "
+                                  f"remove the method or set chats to \"*\"")
+            grants[bname] = Grant(bot=bname, methods=methods, chats=chats)
         clients[cname] = Client(name=cname, token_sha256=digest, socket=sock, grants=grants)
 
     def num(key: str, default, lo, hi):

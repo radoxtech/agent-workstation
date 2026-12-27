@@ -1,9 +1,3 @@
 ---
-# The port sshd listens on.
-firewall_ssh_port: 22
-# With Tailscale: may this machine open connections to your other tailnet devices?
-# false blocks that here too, even if the tailnet policy is missing or too wide.
-# true leaves the decision to the tailnet policy.
-firewall_tailscale_egress: false
 firewall_state_file: /etc/ufw/agent-workstation.state
 firewall_rollback_unit: agent-workstation-firewall-rollback

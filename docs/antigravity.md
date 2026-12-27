@@ -45,7 +45,9 @@ ssh -t -L 5900:/run/antigravity-view/vnc.sock me@workstation antigravity-view
 
 Then open `vnc://127.0.0.1:5900` on your computer (on a Mac: Finder, *Go*, *Connect to Server*). The window needs no
 password, but only your account on the workstation can open its socket, and no port is opened there. While the command
-runs, programs on your own computer can also use port 5900. The view ends when you disconnect; the app keeps running.
+runs, programs on your own computer can also use port 5900. The view waits 2 minutes for you and ends when you disconnect, at the latest
+after 30 minutes (`antigravity_view_timeout`, `antigravity_view_limit`). The app keeps running; run the command again
+to come back.
 
 Sign in once with Google in the browser that the app opens.
 

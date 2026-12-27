@@ -12,10 +12,15 @@ holds only if:
 
 - each proxy runs as its own account, and only that account can read its key files;
 - agents cannot become that account or root, and have no access to a rootful Docker socket;
-- each agent has its own client token and can reach only its own sockets.
+- each agent has its own client token, in a file that no other agent can read. Agents that share an
+  account can read each other's.
 
 The [Ansible playbook](ansible/README.md) sets this up. [docs/isolation.md](docs/isolation.md)
 explains the optional network isolation and its limits.
+
+The sockets separate agents only in part. telegram-proxy has one per agent. llm-proxy and git-proxy each
+have one for all agents that may use them, and git-proxy also listens on `127.0.0.1` for every local
+account. There the token alone tells agents apart, so treat a leaked one like a password and replace it.
 
 ## What they do not protect against
 

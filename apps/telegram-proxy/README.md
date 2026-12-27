@@ -11,6 +11,56 @@ client:   POST http://localhost/<bot>/bot<local token>/<method>     (over the cl
 proxy:    POST https://api.telegram.org/bot<real token>/<method>
 ```
 
+## Quick start
+
+You need [uv](https://docs.astral.sh/uv/) and a bot from [@BotFather](https://t.me/BotFather). Everything
+these steps create is in `.local/`, which git ignores.
+
+1. Create a local token for your agent, and a config that knows only its hash. Replace the chat id with
+   yours: `getUpdates` shows it after you write to the bot.
+
+   ```bash
+   cd apps/telegram-proxy
+   mkdir -p .local/bots .local/my-agent && chmod 700 .local
+   printf '1:%s' "$(openssl rand -hex 32)" > .local/token
+   HASH=$(openssl dgst -sha256 -r .local/token | cut -d' ' -f1)
+   cat > .local/config.json <<EOF
+   {
+     "bots_dir": "$PWD/.local/bots",
+     "bots": {"alerts": "TELEGRAM_BOT_ALERTS"},
+     "clients": {
+       "my-agent": {
+         "token_sha256": "$HASH",
+         "socket": "$PWD/.local/my-agent/bot-api.sock",
+         "bots": {"alerts": {"methods": ["getMe", "getUpdates", "sendMessage"], "chats": [-1001234567890]}}
+       }
+     }
+   }
+   EOF
+   ```
+
+2. Save the bot's real token. Paste it and press Enter; it is not shown:
+
+   ```bash
+   read -rs KEY && printf %s "$KEY" > .local/bots/TELEGRAM_BOT_ALERTS; unset KEY
+   ```
+
+3. Start the proxy:
+
+   ```bash
+   TELEGRAM_PROXY_CONFIG=.local/config.json uv run telegram-proxy
+   ```
+
+4. Call it from a second terminal, also in `apps/telegram-proxy`:
+
+   ```bash
+   curl --unix-socket .local/my-agent/bot-api.sock \
+        "http://localhost/alerts/bot$(cat .local/token)/getMe"
+   ```
+
+This shows how it works. It protects the token only when the agent runs as **another account** than the
+proxy, as on [the workstation](../../ansible/README.md): here it could simply read `.local/`.
+
 ## Rules
 
 * **One Unix socket per client**, in a directory of its own
@@ -49,6 +99,11 @@ proxy:    POST https://api.telegram.org/bot<real token>/<method>
   (chat unknown) needs `"*"`. Requests that name no chat (`getMe`, `getUpdates`,
   `answerCallbackQuery`) are not affected. `getUpdates` answers are not filtered: the
   updates owner sees every chat the bot is in.
+* **Methods a chat list cannot limit** (`sendGift`, `answerInlineQuery`, `answerWebAppQuery`, `postStory`
+  and a few more, see `UNCHECKED_RECIPIENT` in `config.py`) reach somebody who is not named as a chat. A
+  config that lists one needs `"chats": "*"`.
+* **Multipart** bodies are accepted only in the plain form that HTTP clients send. Anything that servers
+  could read in two ways is refused with 400.
 * **Limits**: request body 1 MiB (`max_body`, 413); `getUpdates` `timeout` at most 50 s
   (`poll_timeout_max`, 400 above); Telegram's answer waited for 60 s (`upstream_timeout`).
 * **Upstream**: only `https://api.telegram.org`, certificate verified, no redirects, no
@@ -62,8 +117,7 @@ proxy:    POST https://api.telegram.org/bot<real token>/<method>
 ## Config
 
 `$TELEGRAM_PROXY_CONFIG` (default `/etc/telegram-proxy/config.json`). Full example:
-[`examples/config.json`](examples/config.json). The socket directories must exist. Start it
-with `uv run telegram-proxy`.
+[`examples/config.json`](examples/config.json). The socket directories must exist.
 
 ```json
 {

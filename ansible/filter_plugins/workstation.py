@@ -27,6 +27,12 @@ NEVER_ALLOWED = {
     "setchatadministratorcustomtitle", "banchatsenderchat", "unbanchatsenderchat", "setchatpermissions",
     "approvechatjoinrequest", "declinechatjoinrequest", "setchatmenubutton"}
 NEVER_ALLOWED_PREFIXES = ("setmy", "deletemy")
+# Only with chats "*" (its UNCHECKED_RECIPIENT; the same test compares them).
+UNCHECKED_RECIPIENT = {
+    "sendgift", "giftpremiumsubscription", "transfergift", "answerinlinequery", "answerwebappquery",
+    "answerguestquery", "savepreparedinlinemessage", "poststory", "repoststory",
+    "editstory", "deletestory", "deletebusinessmessages", "verifyuser", "removeuserverification",
+    "refundstarpayment", "edituserstarsubscription", "setuseremojistatus"}
 
 _AGENT = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
 _SECRET = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
@@ -218,6 +224,13 @@ def llm_proxy_config(upstreams, agents, hashes, socket, keys_dir):
     if not upstreams:
         raise SettingsError("llm_proxy_upstreams is empty: add an upstream or remove llm-proxy from proxies")
     known = [u.get("name") for u in upstreams]
+    for up in upstreams:
+        empty = [k for k in ("routes", "models", "aliases", "pin_models") if k in up and not up[k]]
+        if empty:
+            raise SettingsError(f"llm_proxy_upstreams: {up.get('name')}: {empty[0]} is empty; list what is allowed, "
+                                f"or leave {empty[0]} out")
+        if not isinstance(up.get("server_tools", False), bool):
+            raise SettingsError(f"llm_proxy_upstreams: {up.get('name')}: server_tools must be true or false")
     clients = {}
     for name, llm, digest in _agents_with("llm", agents, hashes):
         where = f"agent {name}: llm"
@@ -284,6 +297,10 @@ def telegram_proxy_config(bots, agents, hashes, socket_dir, keys_dir):
                              or not re.fullmatch("[a-z]{1,64}", m))
                 if bad:
                     raise SettingsError(f"{where}: {bot}: telegram-proxy never allows {', '.join(bad)}")
+                unlimited = sorted(methods & UNCHECKED_RECIPIENT)
+                if unlimited and grant["chats"] != "*":
+                    raise SettingsError(f"{where}: {bot}: a list of chats cannot limit {', '.join(unlimited)}; "
+                                        f"remove the method or set chats to \"*\"")
             if methods is None or RECEIVE_UPDATES & methods:
                 secret = bots[bot]           # two names for one token are still one bot
                 if secret in receives:

@@ -146,7 +146,18 @@ _CREATE_ROUTE = {m: re.compile(rf"/api/v4/projects/{_PROJECT}(?:{'|'.join(p)})")
 _MR_UPDATE_ROUTE = re.compile(rf"/api/v4/projects/{_PROJECT}/merge_requests/\d+")
 # What an api_create client may change on a merge request (no state_event: no closing).
 MR_UPDATE_FIELDS = frozenset({"title", "description", "labels", "add_labels", "remove_labels"})
-# Fields whose text GitLab scans for quick actions; an api_create client may not send one.
+# What an api_create client may send when it opens a merge request, a comment or a thread. The keys are the
+# last part of the path. target_project_id must also name an allowed project, for every client.
+_OPEN_FIELDS = {
+    "merge_requests": frozenset({"source_branch", "target_branch", "target_project_id", "title", "description",
+                                 "labels", "remove_source_branch", "squash", "allow_collaboration"}),
+    "notes": frozenset({"body", "internal", "confidential"}),
+    "discussions": frozenset({"body", "position", "commit_id"}),
+}
+# In a project or group answer for an account that administers it: whoever has it can register a CI runner.
+_SECRET_FIELD = "runners_token"
+_SECRET_ROUTE = re.compile(rf"/api/v4/(?:projects(?:/{_PROJECT})?|groups/.+)")
+# Fields whose text GitLab scans for quick actions. Refused, except from api_write in the merge groups.
 _TEXT_FIELDS = ("title", "description", "body")
 # WHY not only spaces: bots trim any Unicode whitespace, so "\u00a0/merge" is a command to them.
 _QUICK_ACTION = re.compile(r"^[\s\x00-\x1f\x7f-\x9f\u00ad\u180e\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff]*/[A-Za-z_]")
@@ -268,6 +279,24 @@ def is_mr_update(method: str, raw_path: str) -> bool:
     return method == "PUT" and _MR_UPDATE_ROUTE.fullmatch(raw_path) is not None
 
 
+def open_fields(raw_path: str) -> frozenset:
+    """The fields an api_create client may send with this POST."""
+    return _OPEN_FIELDS.get(raw_path.rsplit("/", 1)[-1], frozenset())
+
+
+def without_secret(body: bytes) -> bytes:
+    """A JSON answer without GitLab's runner registration token, at any depth."""
+    if _SECRET_FIELD.encode() not in body:
+        return body
+
+    def clean(value):
+        if isinstance(value, dict):
+            return {k: clean(v) for k, v in value.items() if k != _SECRET_FIELD}
+        return [clean(v) for v in value] if isinstance(value, list) else value
+
+    return json.dumps(clean(json.loads(body))).encode()
+
+
 def is_merge(method: str, raw_path: str) -> bool:
     """Whether this write is a merge, a rebase or an approval (it needs a project in gitlab.merge_groups)."""
     pattern = _MERGE_ROUTES.get(method)
@@ -336,6 +365,8 @@ def has_quick_action(fields: Dict[str, list]) -> bool:
     """Whether a title, description or note body has a line GitLab could run as a quick action."""
     for name in _TEXT_FIELDS:
         for value in fields.get(name, []):
+            if value is None:                            # an optional field that a client left unset
+                continue
             if not isinstance(value, str):
                 return True
             if any(_QUICK_ACTION.match(line) for text in (value, _DROPPED.sub("", value)) for line in text.splitlines()):
@@ -764,16 +795,33 @@ class GitLabAPI:
             headers["content-type"] = "application/json"
             token = self.s.auto_merge_token
             logger.info("auto-merge %s %s !%s allowed paths=%d sha=%s", name, project_name, auto, paths, head[:12])
-        if body is not None and not client.api_write and auto is None and not create_project:   # api_create: check what the write sets
+        if body is not None and auto is None and not create_project:         # check what the write sets
             fields = request_fields(body, headers.get("content-type", ""), query)
             if fields is None:
                 await refuse(403, "the body must be a JSON object or form-encoded here", "body_invalid")
                 return
-            if is_mr_update(method, raw) and not set(fields) <= MR_UPDATE_FIELDS:
+            limited = not client.api_write               # api_create
+            if limited and is_mr_update(method, raw) and not set(fields) <= MR_UPDATE_FIELDS:
                 await refuse(403, "only title, description and labels of a merge request may be changed here",
                               "field_not_allowed")
                 return
-            if has_quick_action(fields):
+            if limited and method == "POST":
+                extra = sorted({f.split("[", 1)[0] for f in fields} - open_fields(raw))
+                if extra:
+                    await refuse(403, f"field not allowed here: {extra[0][:40]!r}", "field_not_allowed")
+                    return
+            # A merge request can be opened in another project than the one in the path.
+            targets = [v for f, vs in fields.items() if f.startswith("target_project_id") for v in vs if v is not None]
+            for value in targets:
+                target = str(value)
+                if isinstance(value, bool) or not re.fullmatch(r"[0-9]{1,18}", target) \
+                        or not await self._project_allowed(target):
+                    await refuse(403, "target_project_id is not an allowed project", "path_not_allowed")
+                    return
+            # WHY also for api_write: "/merge" and "/approve" in a comment do the same as the calls that
+            # are allowed only in the merge groups, and skip every check of an auto-merge.
+            free = not limited and all([await self._merge_allowed(str(p)) for p in [pid, *targets]])
+            if not free and has_quick_action(fields):
                 await refuse(403, "quick actions are not allowed here (a line may not start with '/')", "quick_action")
                 return
             if not clear_names(fields):
@@ -787,6 +835,10 @@ class GitLabAPI:
         # WHY identity: httpx would ask for gzip on its own and the raw bytes are
         # relayed as they come, so a client that never asked (plain curl) got gzip.
         out.setdefault("accept-encoding", "identity")
+        filtered = _SECRET_ROUTE.fullmatch(raw) is not None      # everything else is streamed
+        if filtered:
+            out["accept-encoding"] = "identity"
+            out.pop("range", None)                       # a part of the answer could not be checked
         out["private-token"] = token
         url = self.s.gitlab_base + raw + (f"?{query}" if query else "")
         try:
@@ -804,8 +856,27 @@ class GitLabAPI:
             await refuse(502, f"redirect to {bad_host} is not allowed")
             return
         try:
-            await send({"type": "http.response.start", "status": response.status_code,
-                        "headers": self._response_headers(response)})
+            answer = self._response_headers(response)
+            if method != "HEAD" and filtered:
+                try:
+                    if response.headers.get("content-encoding", "identity").lower() != "identity":
+                        raise ValueError("compressed")
+                    data = without_secret(await response.aread())
+                except (ValueError, RecursionError, httpx.HTTPError) as exc:
+                    logger.error("unreadable answer from GitLab: %s", type(exc).__name__)
+                    trace.upstream_error = True
+                    await refuse(502, "unreadable answer from GitLab")
+                    return
+                answer = [(k, v) for k, v in answer if k.lower() != b"content-length"]
+                if response.status_code not in (204, 304):
+                    answer.append((b"content-length", str(len(data)).encode()))
+                await send({"type": "http.response.start", "status": response.status_code, "headers": answer})
+                await send({"type": "http.response.body", "body": data})
+                trace.upstream_error = response.status_code >= 500
+                logger.info("api %s %s %s -> %s %dms", name, method, shown, response.status_code,
+                            (time.monotonic() - started) * 1000)
+                return
+            await send({"type": "http.response.start", "status": response.status_code, "headers": answer})
             async for chunk in response.aiter_raw():
                 await send({"type": "http.response.body", "body": chunk, "more_body": True})
             await send({"type": "http.response.body", "body": b""})

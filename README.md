@@ -106,7 +106,7 @@ agents:
 **Try one proxy on your own machine** (Linux or macOS, Python 3.12 or newer,
 [uv](https://docs.astral.sh/uv/)). Start with its README:
 [llm-proxy](apps/llm-proxy#quick-start) · [git-proxy](apps/git-proxy#quick-start) ·
-[telegram-proxy](apps/telegram-proxy)
+[telegram-proxy](apps/telegram-proxy#quick-start)
 
 **Or set up a separate machine for your agents** with [Ansible](ansible/README.md).
 
@@ -132,11 +132,13 @@ firewall shows its rules before it applies them.
 
 - **One local token per client.** The config stores only its SHA-256, so reading the config
   gives nobody access, and every request can be traced to one agent.
-- **Fail closed.** A missing list means "none", never "all". A missing key makes one
+- **Fail closed.** What you did not list is refused. The exceptions are in llm-proxy: an upstream
+  without `routes` or without a model list is not limited, and without `clients` nobody needs a token. A missing key makes one
   upstream answer 503; the rest keeps working.
-- **Unix sockets instead of ports.** Directory permissions decide which process may connect.
-- **Never change a request silently.** What is not allowed is refused with a reason the
-  agent can read and act on.
+- **Unix sockets first.** Directory permissions decide which account may connect. git-proxy also listens
+  on loopback, because git speaks HTTP and SSH; there only the token decides.
+- **Refuse, do not repair.** What is not allowed is refused with a reason the agent can read and act
+  on. The few changes to an allowed request, such as pinning the host of a model, are documented.
 - **Logs without secrets.** Client, route and status; no prompts, tokens or message texts.
 
 ## What it does not protect against

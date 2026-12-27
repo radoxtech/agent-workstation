@@ -11,7 +11,7 @@ import pytest
 from telegram_proxy.app import RedactFilter, TelegramProxy, redact
 from telegram_proxy.config import ConfigError, load, parse
 
-REAL_DECISIONS = "7000000001:fake-alerts-token-012345"
+REAL_ALERTS = "7000000001:fake-alerts-token-012345"
 REAL_LOGS = "7000000002:fake-logs-token-01234567"
 REAL_OTHER = "7000000003:fake-other-token-0123456"
 TOKEN_APP = "1:" + "a" * 64
@@ -41,7 +41,7 @@ def config(**over):
 
 def settings(data=None):
     s = parse(data or config())
-    s.bots.update({"alerts": REAL_DECISIONS, "logs": REAL_LOGS, "other-bot": REAL_OTHER})
+    s.bots.update({"alerts": REAL_ALERTS, "logs": REAL_LOGS, "other-bot": REAL_OTHER})
     return s
 
 
@@ -101,7 +101,7 @@ def test_local_token_is_replaced_by_the_real_token_of_its_bot():
     status, body = post(app(fake), "sendMessage", {"chat_id": CHAT, "text": "merge?"})
     assert status == 200 and body == b'{"ok":true,"result":[]}'
     req = fake.requests[0]
-    assert str(req.url) == f"https://api.telegram.org/bot{REAL_DECISIONS}/sendMessage"
+    assert str(req.url) == f"https://api.telegram.org/bot{REAL_ALERTS}/sendMessage"
     assert json.loads(fake.bodies[0]) == {"chat_id": CHAT, "text": "merge?"}
     assert TOKEN_APP.encode() not in fake.bodies[0] and TOKEN_APP not in str(req.url)
 
@@ -230,7 +230,7 @@ def test_file_download_with_get_file_allowed():
     status, body = run(call(app(fake, s=settings(data)), "GET",
                             f"/alerts/file/bot{TOKEN_APP}/documents/file_1.pdf"))
     assert status == 200 and body == b"%PDF"
-    assert str(fake.requests[0].url) == f"https://api.telegram.org/file/bot{REAL_DECISIONS}/documents/file_1.pdf"
+    assert str(fake.requests[0].url) == f"https://api.telegram.org/file/bot{REAL_ALERTS}/documents/file_1.pdf"
     assert run(call(app(fake, s=settings(data)), "GET",
                     f"/alerts/file/bot{TOKEN_APP}/../secret"))[0] == 400
 
@@ -344,7 +344,7 @@ def test_only_https_to_api_telegram_org_with_verification():
 
 # --- no tokens in logs or errors ---------------------------------------------------
 
-ALL_TOKENS = [REAL_DECISIONS, REAL_LOGS, REAL_OTHER, TOKEN_APP, TOKEN_OTHER]
+ALL_TOKENS = [REAL_ALERTS, REAL_LOGS, REAL_OTHER, TOKEN_APP, TOKEN_OTHER]
 
 
 def _no_tokens(text):
@@ -356,7 +356,7 @@ def _no_tokens(text):
 @pytest.fixture
 def logs(caplog):
     caplog.set_level(logging.DEBUG)
-    flt = RedactFilter([REAL_DECISIONS, REAL_LOGS, REAL_OTHER])
+    flt = RedactFilter([REAL_ALERTS, REAL_LOGS, REAL_OTHER])
     caplog.handler.addFilter(flt)
     yield caplog
     caplog.handler.removeFilter(flt)
@@ -392,14 +392,14 @@ def test_upstream_errors_carry_no_token(logs, error, status):
 
 
 def test_real_token_echoed_by_upstream_is_masked():
-    fake = FakeTelegram(body=json.dumps({"ok": False, "description": f"see /bot{REAL_DECISIONS}/x"}).encode())
+    fake = FakeTelegram(body=json.dumps({"ok": False, "description": f"see /bot{REAL_ALERTS}/x"}).encode())
     _, body = post(app(fake), "getMe")
-    assert REAL_DECISIONS not in body.decode() and b"<token>" in body
+    assert REAL_ALERTS not in body.decode() and b"<token>" in body
 
 
 def test_redact_filter_cleans_messages_args_and_tracebacks(logs):
     log = logging.getLogger("httpx")
-    log.warning("GET https://api.telegram.org/bot%s/getMe", REAL_DECISIONS)
+    log.warning("GET https://api.telegram.org/bot%s/getMe", REAL_ALERTS)
     try:
         raise RuntimeError(f"boom https://api.telegram.org/bot{REAL_LOGS}/x and {TOKEN_APP}")
     except RuntimeError:
@@ -411,17 +411,17 @@ def test_redact_filter_cleans_messages_args_and_tracebacks(logs):
 # --- config file and a real socket -------------------------------------------------
 
 def test_load_reads_bot_tokens_from_files(tmp_path):
-    (tmp_path / "TELEGRAM_BOT_ALERTS").write_text(REAL_DECISIONS + "\n")
+    (tmp_path / "TELEGRAM_BOT_ALERTS").write_text(REAL_ALERTS + "\n")
     data = config(bots_dir=str(tmp_path))
     path = tmp_path / "config.json"
     path.write_text(json.dumps(data))
     s = load(str(path))
-    assert s.bots["alerts"] == REAL_DECISIONS and s.bots["logs"] == ""
+    assert s.bots["alerts"] == REAL_ALERTS and s.bots["logs"] == ""
 
 
 def test_config_holds_no_tokens():
     data = config()
-    data["bots"]["alerts"] = REAL_DECISIONS
+    data["bots"]["alerts"] = REAL_ALERTS
     with pytest.raises(ConfigError, match="file name"):
         parse(data)
 
@@ -569,7 +569,7 @@ def test_no_token_chat_id_or_text_in_the_rendered_output():
     post(a, "SeNdMeSsAgE", {"chat_id": CHAT})
     post(a, "weirdMethod%0A")
     text = metrics.render()
-    for forbidden in (REAL_DECISIONS, REAL_LOGS, REAL_OTHER, TOKEN_APP, TOKEN_OTHER, sha(TOKEN_APP),
+    for forbidden in (REAL_ALERTS, REAL_LOGS, REAL_OTHER, TOKEN_APP, TOKEN_OTHER, sha(TOKEN_APP),
                       sha(TOKEN_OTHER), str(CHAT), "1001234567890", "100555", "hello-private-text", "/tmp/tp-",
                       "weirdmethod", "weirdMethod"):
         assert forbidden not in text, forbidden
@@ -625,3 +625,47 @@ def test_background_task_writes_and_writes_again_on_shutdown(tmp_path):
 
     asyncio.run(scenario())
     assert sample(target.read_text(), "telegram_proxy_requests_total", method="getme") == 1
+
+
+CD = b"Content-Disposition: form-data; "
+
+
+@pytest.mark.parametrize("part", [
+    CD + b'name="x"; name="chat_id"',
+    CD + b'name="x"\r\n' + CD + b'name="chat_id"',
+    CD + b"name=\"x\"; name*=utf-8\'\'chat_id",
+    CD + b'\r\n name="chat_id"',
+    CD + b'name="chat_id"\r\nContent-Transfer-Encoding: base64',
+    CD + b'name="x"\n' + CD + b'name="chat_id"',
+])
+def test_unclear_multipart_is_refused(part):
+    fake = FakeTelegram()
+    body = b"--b\r\n" + part + b"\r\n\r\n42\r\n--b--\r\n"
+    assert run(call(app(fake), "POST", f"/alerts/bot{TOKEN_APP}/sendMessage", body,
+                    headers={"content-type": "multipart/form-data; boundary=b"}))[0] == 400
+    assert fake.requests == []
+
+
+@pytest.mark.parametrize("before,after", [(b"text\r\n", b""), (b"", b"text")])
+def test_text_around_the_parts_is_refused(before, after):
+    body = before + b"--b\r\n" + CD + b'name="text"\r\n\r\nx\r\n--b--\r\n' + after
+    assert run(call(app(FakeTelegram()), "POST", f"/alerts/bot{TOKEN_APP}/sendMessage", body,
+                    headers={"content-type": "multipart/form-data; boundary=b"}))[0] == 400
+
+
+def test_multipart_of_a_real_client_passes():
+    request = httpx.Request("POST", "http://x", data={"chat_id": str(CHAT), "text": "zażółć"},
+                            files={"note": ("a b.txt", b"--b\r\n\r\n", "text/plain")})
+    fake = FakeTelegram()
+    assert run(call(app(fake), "POST", f"/alerts/bot{TOKEN_APP}/sendMessage", request.read(),
+                    headers={"content-type": request.headers["content-type"]}))[0] == 200
+
+
+@pytest.mark.parametrize("method", ["sendGift", "answerInlineQuery", "answerWebAppQuery"])
+def test_methods_that_a_chat_list_cannot_limit_need_every_chat(method):
+    def grant(chats):
+        return {"bots": {"b": "B"}, "clients": {"c": {"token_sha256": "0" * 64, "socket": "/run/x/bot-api.sock",
+                                                      "bots": {"b": {"methods": [method], "chats": chats}}}}}
+    with pytest.raises(ConfigError, match="cannot limit"):
+        parse(grant([1]))
+    parse(grant("*"))

@@ -7,7 +7,7 @@ import pytest
 import workstation as w
 from git_proxy.proxy import load_settings
 from llm_proxy.app import load_clients, load_config
-from telegram_proxy.config import NEVER_ALLOWED, NEVER_ALLOWED_PREFIXES
+from telegram_proxy.config import NEVER_ALLOWED, NEVER_ALLOWED_PREFIXES, UNCHECKED_RECIPIENT
 from telegram_proxy.config import load as load_telegram
 
 PROXIES = ["llm-proxy", "git-proxy", "telegram-proxy"]
@@ -184,6 +184,19 @@ def test_two_names_for_one_bot_are_one_bot():
 
 def test_never_allowed_methods_are_those_of_the_app():
     assert (w.NEVER_ALLOWED, w.NEVER_ALLOWED_PREFIXES) == (NEVER_ALLOWED, NEVER_ALLOWED_PREFIXES)
+    assert w.UNCHECKED_RECIPIENT == UNCHECKED_RECIPIENT
+
+
+@pytest.mark.parametrize("extra", [{"routes": []}, {"models": []}, {"pin_models": []}, {"server_tools": "false"}])
+def test_upstream_the_app_would_refuse_is_found_before_the_run(extra):
+    with pytest.raises(w.SettingsError):
+        w.llm_proxy_config([{"name": "a", **extra}], {}, {}, "", "")
+
+
+def test_method_a_chat_list_cannot_limit_is_found_before_the_run():
+    agents = {"x": {"account": "agent", "telegram": {"bots": {"b": {"methods": ["sendGift"], "chats": [1]}}}}}
+    with pytest.raises(w.SettingsError, match="cannot limit"):
+        w.telegram_proxy_config({"b": "B"}, agents, {"x": {"telegram-proxy": "0" * 64}}, "", "")
 
 
 def test_grants_go_to_the_right_owner_only():

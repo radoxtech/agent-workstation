@@ -25,7 +25,8 @@
     fail_msg: >-
       Only {{ ssh_hardening_admin }} could log in over SSH, but this run uses
       {{ ssh_hardening_login.stdout | trim }}. Both must be the same normal account with sudo,
-      not root and not an agent account. Set ansible_user or ssh_admin_user.
+      not root and not an agent account. Set ansible_user (ssh_admin_user is only for
+      ansible_connection=local).
     quiet: true
 
 - name: Find the home of the admin account

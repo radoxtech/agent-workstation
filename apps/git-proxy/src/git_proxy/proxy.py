@@ -509,7 +509,23 @@ class GitHTTP:
         if (self.s.clone_events and client.push and method == "POST" and service == "git-upload-pack"):
             sniff = FetchSniffer(gzip="gzip" in headers.get("content-encoding", "").lower())
 
+        head = b""                                       # the start of a push, read before anything is sent
+        ended = False
+        if service == "git-receive-pack" and method == "POST":
+            head, ended, why = await read_push_commands(receive)
+            if "content-encoding" in headers:
+                why = "compressed pushes are not supported"
+            if why:
+                logger.warning("refused push by %s to %s: %s", client.name, repo, why)
+                note_refusal(self.s.metrics, client.name, "other")
+                await _plain(send, 403, f"git-proxy: {why}")
+                return
+
         async def body():
+            if head:
+                yield head
+            if ended:
+                return
             while True:
                 message = await receive()
                 if message["type"] == "http.disconnect":
@@ -567,6 +583,51 @@ async def _pipe(reader: asyncio.StreamReader, writer, close_with: Optional[Calla
     finally:
         if close_with:
             close_with()
+
+
+MAX_PUSH_COMMANDS = 4 * 1024 * 1024
+
+
+def push_commands(data: bytes | bytearray, pos: int = 0) -> tuple[bool, str, int]:
+    """(whether the list of refs at the start of a push is complete, why the push is refused or "",
+    where to go on when more has arrived).
+
+    WHY push options are refused: GitLab opens, changes and merges merge requests on
+    "git push -o merge_request...", in the name of the token's account and without the API's checks.
+    """
+    while len(data) >= pos + 4:
+        size = bytes(data[pos:pos + 4])
+        if not re.fullmatch(rb"[0-9a-fA-F]{4}", size):
+            return True, "not a git push", pos
+        length = int(size, 16)
+        if length == 0:
+            return True, "", pos
+        if length < 4:
+            return True, "not a git push", pos
+        if len(data) < pos + length:
+            break
+        _, _, capabilities = bytes(data[pos + 4:pos + length]).partition(b"\0")
+        if any(c.split(b"=")[0] == b"push-options" for c in re.split(rb"[\s\0]+", capabilities)):
+            return True, "push options (git push -o) are not allowed", pos
+        pos += length
+    return False, "", pos
+
+
+async def read_push_commands(receive: Receive) -> tuple[bytes, bool, str]:
+    """(what was read, whether the request ended, why the push is refused or "")."""
+    data = bytearray()
+    pos = 0
+    while True:
+        message = await receive()
+        if message["type"] == "http.disconnect":
+            return bytes(data), True, "the push ended early"
+        data += message.get("body", b"")
+        ended = not message.get("more_body")
+        done, why, pos = push_commands(data, pos)
+        if done or ended:
+            return bytes(data), ended, why if done else "not a git push"
+        if len(data) > MAX_PUSH_COMMANDS:
+            return bytes(data), False, "too many refs in one push"
 
 
 class SSHRelay:

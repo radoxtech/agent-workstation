@@ -36,10 +36,13 @@ another way instead of quietly weakening it.
 
 1. **An agent never holds a real credential.** It gets a local token; a proxy adds the real one.
 2. **A proxy never reveals a credential:** not in an answer, a redirect, an error or a log.
-3. **Missing means no.** An empty or missing list allows nothing. New options are off by default.
+3. **Missing means no.** What is not listed is refused, and new options are off by default. Known
+   exceptions in llm-proxy: an upstream without `routes`, or without `models`, `aliases` and `pin_models`,
+   is not limited there, and without the `clients` key nobody needs a token (the playbook always writes
+   it). Always set them for a paid provider.
 4. **Check, then send exactly what was checked.** Refuse unknown fields, methods and paths.
-   Never silently change a request; refuse it with a reason.
-5. **One account per proxy and per agent.** No sudo, no shared token, no shared socket directory.
+   Refuse with a reason instead of repairing a request, and document every change you do make.
+5. **One account per proxy and per agent.** No sudo, no shared token.
 6. **Listen only on loopback or Unix sockets.**
 7. **Agents cannot change their own limits.** The proxies' settings, the vault and this
    repository's checkout on the controller stay out of the agents' reach.
@@ -67,7 +70,8 @@ agent can then merge its own work there.
 **Add an MCP server, or use another agent than OpenCode.** Files in `stack/`; `docs/agent.md` says which.
 An MCP server gets a container of its own. If it needs a key, put a proxy in front of the service.
 
-**Drop a part.** Remove it from `proxies`, or use an app on its own without Ansible.
+**Drop a part.** Remove it from `proxies` and from `vault_secrets`, for git-proxy also empty
+`vault_github_ssh_key`. Or use an app on its own without Ansible.
 
 **Use another secret store.** Set `vault_export_command` to any command on the controller that
 prints `NAME<TAB>base64(value)` lines. See `wallet/README.md`.

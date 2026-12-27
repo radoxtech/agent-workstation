@@ -11,7 +11,7 @@ dist/
 *.local.json
 *.local.yml
 *.local.ini
-/.local/
+.local/
 *.local.txt
 /.build/
 /ansible/.ansible/

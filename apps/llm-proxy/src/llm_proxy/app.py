@@ -90,6 +90,11 @@ _HOP_BY_HOP = {
 # Request headers passed on to the upstream; everything else (Authorization,
 # cookies, forwarding headers) is dropped.
 _PASS_REQUEST = {"content-type", "accept"}
+# Where OpenRouter sends a request. A pinned model or an alias decides that, the client's other
+# "provider" fields (data_collection, zdr, max_price, ...) stay.
+_ROUTING = ("order", "only", "ignore", "sort", "allow_fallbacks")
+# Tools that the client runs itself. A provider runs, and bills, every other type.
+_CLIENT_TOOLS = ("function", "custom")
 _SEGMENT = re.compile(r"^[A-Za-z0-9._-]+$")
 _TAILNET = ipaddress.ip_network("100.64.0.0/10")
 # An OpenRouter host tag: "wafer", "wafer/nvfp4", "alibaba/us-east-1".
@@ -100,6 +105,40 @@ _PIN_TAG = re.compile(r"^[a-z0-9][a-z0-9._-]{0,40}(/[a-z0-9][a-z0-9._-]{0,40})?$
 
 class ConfigError(RuntimeError):
     pass
+
+
+class DuplicateKey(ValueError):
+    pass
+
+
+def _no_duplicates(pairs) -> dict:
+    out = dict(pairs)
+    if len(out) != len(pairs):
+        raise DuplicateKey
+    return out
+
+
+def _routed(body: dict, model: str, extra: dict) -> dict:
+    """The body for a pinned model or an alias: its fields win, the client's privacy settings stay."""
+    out = {**body, **extra, "model": model}
+    mine, theirs = extra.get("provider"), body.get("provider")
+    if isinstance(mine, dict) and isinstance(theirs, dict):
+        out["provider"] = {**{k: v for k, v in theirs.items() if k not in _ROUTING}, **mine}
+    return out
+
+
+def _server_side(body: dict) -> str:
+    """The field that makes the provider run something itself, or ""."""
+    if body.get("web_search_options") is not None:      # {} also turns the search on
+        return "web_search_options"
+    for name in ("preset", "plugins"):
+        if body.get(name):
+            return name
+    tools = body.get("tools") or []
+    if not isinstance(tools, list) or not all(isinstance(t, dict) and t.get("type", "function") in _CLIENT_TOOLS
+                                              for t in tools):
+        return "tools"
+    return ""
 
 
 @dataclass
@@ -137,6 +176,10 @@ class Upstream:
         if base not in self.pin_models or not _PIN_TAG.fullmatch(tag):
             return None
         return {"model": base, "body": {"provider": {"order": [tag], "allow_fallbacks": False}}}
+
+    # Let requests use what the provider runs itself (OpenRouter's presets, plugins and server tools). They
+    # can call, and bill, models that are not in the list.
+    server_tools: bool = False
 
     def allows(self, sub_path: str) -> bool:
         return "*" in self.routes or sub_path in self.routes
@@ -193,9 +236,12 @@ def _aliases(name: str, raw: object) -> Dict[str, dict]:
 
 def load_clients(path: str, upstream_names: List[str]) -> Optional[Dict[str, Client]]:
     """The ``clients`` key: name -> Client; None when absent (no client tokens)."""
-    raw = json.loads(Path(path).read_text(encoding="utf-8")).get("clients")
-    if raw is None:
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if "clients" not in data:
         return None
+    raw = data["clients"]
+    if not isinstance(raw, dict):
+        raise ConfigError("clients must be a mapping; leave the key out to accept every caller without a token")
     clients = {}
     for name, spec in raw.items():
         digest = str((spec or {}).get("token_sha256", "")).lower()
@@ -226,6 +272,12 @@ def load_config(path: str) -> tuple[str, List[Upstream]]:
         if prefix in prefixes or not all(_SEGMENT.fullmatch(s) for s in prefix.strip("/").split("/")):
             raise ConfigError(f"{name}: bad or duplicate prefix {prefix!r}")
         prefixes.add(prefix)
+        if not isinstance(raw.get("server_tools", False), bool):
+            raise ConfigError(f"{name}: server_tools must be true or false")
+        # An empty list reads like "nothing", but no list means "everything": never guess.
+        for key in ("routes", "models", "aliases", "pin_models"):
+            if key in raw and not raw[key]:
+                raise ConfigError(f"{name}: {key} is empty; list what is allowed, or leave {key} out")
         headers = {str(k): str(v) for k, v in (raw.get("headers") or {}).items()}
         if any(k.lower() == "authorization" for k in headers):
             raise ConfigError(f"{name}: Authorization is set by the proxy itself")
@@ -249,6 +301,7 @@ def load_config(path: str) -> tuple[str, List[Upstream]]:
             stream_body=bool(raw.get("stream_body", False)),
             aliases=_aliases(name, raw.get("aliases") or {}),
             pin_models=[str(m) for m in raw.get("pin_models") or []],
+            server_tools=raw.get("server_tools", False),
         ))
     if not upstreams:
         raise ConfigError("no upstreams configured")
@@ -310,7 +363,7 @@ def _with_usage(raw: bytes) -> bytes:
     """stream_options.include_usage on a streamed chat request (body otherwise unchanged)."""
     try:
         body = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):
         return raw
     if not isinstance(body, dict) or not body.get("stream"):
         return raw
@@ -472,8 +525,12 @@ class LLMProxy:
                     return
                 if up.checks_models:
                     try:
-                        body = json.loads(raw)
-                    except ValueError:
+                        body = json.loads(raw, object_pairs_hook=_no_duplicates)
+                    except DuplicateKey:
+                        # The provider might read the other one, for example another model.
+                        await _send_json(send, 400, _error("a JSON key is given twice"))
+                        return
+                    except (ValueError, RecursionError):
                         await _send_json(send, 400, _error("body is not JSON"))
                         return
                     model = body.get("model") if isinstance(body, dict) else None
@@ -497,22 +554,29 @@ class LLMProxy:
                             "the 'models' field (OpenRouter fallbacks) is not allowed here; "
                             "send one allowed 'model'", "permission_error"))
                         return
-                    pin = up.pinned(model) if model not in up.aliases else None
+                    server_side = _server_side(body) if isinstance(body, dict) and not up.server_tools else ""
+                    if server_side:
+                        logger.warning("%s: client %s refused %s", up.name, client_name, server_side)
+                        await _send_json(send, 403, _error(
+                            f"{server_side!r}: what the provider runs itself is not allowed here "
+                            "(server_tools in the proxy's settings); function tools are", "permission_error"))
+                        return
+                    pin = up.pinned(model) if isinstance(model, str) and model not in up.aliases else None
                     if pin is not None:
                         # The pinned id stays in logs and telemetry (it names the host).
-                        body = {**body, **pin["body"], "model": pin["model"]}
+                        body = _routed(body, pin["model"], pin["body"])
                         raw = json.dumps(body).encode()
                     elif model not in up.model_ids:
                         logger.warning("%s: refused model %r", up.name, model)
                         await _send_json(send, 403, _error(
-                            f"model {model!r} is not allowed here; allowed: {', '.join(up.model_ids)}",
-                            "permission_error"))
+                            f"model {model!r} is not allowed here; allowed: "
+                            + ", ".join(up.model_ids + [f"{m}@<host>" for m in up.pin_models]), "permission_error"))
                         return
                     alias = up.aliases.get(model)
                     if alias is not None:
                         # The alias id stays in logs and telemetry; the upstream gets the
                         # real id plus the alias's fields (they win over the client's).
-                        body = {**body, **alias["body"], "model": alias["model"]}
+                        body = _routed(body, alias["model"], alias["body"])
                         raw = json.dumps(body).encode()
                     if isinstance(body.get("service_tier"), str):
                         tier_requested = body["service_tier"]
@@ -520,7 +584,7 @@ class LLMProxy:
                     # Telemetry only: the model name, for pricing. Never refuses.
                     try:
                         body = json.loads(raw) if raw else None
-                    except ValueError:
+                    except (ValueError, RecursionError):
                         body = None
                     if isinstance(body, dict) and isinstance(body.get("model"), str):
                         model = body["model"]

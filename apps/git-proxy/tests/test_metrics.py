@@ -99,7 +99,7 @@ def test_http_requests_are_counted():
     run(call(a, "GET", "/gitlab.com/acme/x.git/info/refs", q, FETCH_TOKEN))
     run(call(a, "GET", "/gitlab.com/acme/x.git/info/refs", q, "wrong"))
     run(call(a, "POST", "/gitlab.com/acme/x.git/git-receive-pack", b"", FETCH_TOKEN, b"x"))
-    run(call(a, "POST", "/gitlab.com/acme/x.git/git-receive-pack", b"", PUSH_TOKEN, b"x"))
+    run(call(a, "POST", "/gitlab.com/acme/x.git/git-receive-pack", b"", PUSH_TOKEN, b"0000"))
     run(call(a, "GET", "/nope", b"", PUSH_TOKEN))
     text = a.s.metrics.render()
     req = "git_proxy_requests_total"
@@ -132,10 +132,10 @@ def test_upstream_failures_are_counted():
 def test_push_events_are_counted_only_when_written(tmp_path):
     rec = Recorder()
     a = app(rec, events_dir=str(tmp_path))
-    run(call(a, "POST", "/gitlab.com/acme/x.git/git-receive-pack", b"", PUSH_TOKEN, b"pack"))
+    run(call(a, "POST", "/gitlab.com/acme/x.git/git-receive-pack", b"", PUSH_TOKEN, b"0000PACK"))
     assert sample(a.s.metrics.render(), "git_proxy_push_events_total", client="opencode") == 1
     b = app(rec)                                              # events off
-    run(call(b, "POST", "/gitlab.com/acme/x.git/git-receive-pack", b"", PUSH_TOKEN, b"pack"))
+    run(call(b, "POST", "/gitlab.com/acme/x.git/git-receive-pack", b"", PUSH_TOKEN, b"0000PACK"))
     assert sample(b.s.metrics.render(), "git_proxy_push_events_total", client="opencode") is None
 
 

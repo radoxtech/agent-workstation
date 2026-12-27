@@ -12,39 +12,73 @@ the repository and the client's rights, then adds the real token or SSH key.
 
 ## Quick start
 
-1. Create a local token for your agent. The proxy stores only the hash:
+This sets up one GitHub repository. You need [uv](https://docs.astral.sh/uv/). Everything these steps
+create is in `.local/`, which git ignores. Your own git settings stay as they are.
+
+1. Create a local token for your agent and a new SSH key, and pin GitHub's
+   [host key](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints):
 
    ```bash
-   TOKEN=$(openssl rand -hex 32)
-   printf %s "$TOKEN" | openssl dgst -sha256
+   cd apps/git-proxy
+   REPO=example-org/webapp          # your repository
+   mkdir -p .local/keys && chmod 700 .local
+   openssl rand -hex 32 | tr -d '\n' > .local/token
+   HASH=$(openssl dgst -sha256 -r .local/token | cut -d' ' -f1)
+   ssh-keygen -q -t ed25519 -N '' -C git-proxy -f .local/keys/GITHUB_AGENT_SSH_KEY
+   echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" > .local/known_hosts
+   cat .local/keys/GITHUB_AGENT_SSH_KEY.pub
    ```
 
-2. Copy [`examples/config.json`](examples/config.json) and use the hash as the key of your
-   client. Remove the `gitlab` or `github` part if you do not need it. Tokens and the SSH key
-   are files in `keys_dir`, readable only by the proxy's account. For GitHub, `known_hosts`
-   must contain [GitHub's host key](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints).
+   Add the public key it prints to the repository on GitHub, under *Settings*, *Deploy keys*.
 
-3. Start it:
+2. In the same terminal, write the config of the proxy and the git settings of the agent:
 
    ```bash
-   GIT_PROXY_CONFIG=./config.json uv run git-proxy
-   ```
-
-4. Point the agent's git at it, in the agent's `~/.gitconfig`:
-
-   ```ini
-   [url "http://my-agent:<token>@127.0.0.1:8092/gitlab.com/"]
-       insteadOf = https://gitlab.com/
-       insteadOf = git@gitlab.com:
+   cat > .local/config.json <<EOF
+   {
+     "http": {"tcp": "127.0.0.1:8092"},
+     "ssh": {"tcp": "127.0.0.1:8093"},
+     "keys_dir": "$PWD/.local/keys",
+     "github": {"host": "github.com", "repos": ["$REPO"], "key": "GITHUB_AGENT_SSH_KEY",
+                "known_hosts": "$PWD/.local/known_hosts"},
+     "clients": {"$HASH": {"name": "my-agent", "push": true}}
+   }
+   EOF
+   cat > .local/gitconfig <<EOF
    [url "git@github.com:"]
-       pushInsteadOf = https://github.com/
+       insteadOf = https://github.com/
    [core]
-       sshCommand = git-proxy-ssh
+       sshCommand = env GIT_PROXY_TOKEN_FILE='$PWD/.local/token' '$PWD/.venv/bin/git-proxy-ssh'
+   EOF
    ```
 
-   `git-proxy-ssh` comes with this package and must be on the agent's `PATH`. It reads the
-   token from `GIT_PROXY_TOKEN_FILE` (default `~/.config/git-proxy/token`) and the address
-   from `GIT_PROXY_SSH_ADDR` (default `127.0.0.1:8093`).
+3. Start the proxy:
+
+   ```bash
+   GIT_PROXY_CONFIG=.local/config.json uv run git-proxy
+   ```
+
+4. Use git through it, from a second terminal, also in `apps/git-proxy`:
+
+   ```bash
+   export GIT_CONFIG_GLOBAL="$PWD/.local/gitconfig"
+   git ls-remote https://github.com/example-org/webapp.git      # your repository
+   ```
+
+This shows how it works. It protects the key only when the agent runs as **another account** than the
+proxy, as on [the workstation](../../ansible/README.md): here it could simply read `.local/`.
+
+**GitLab** works over HTTP. Add a `gitlab` part as in [`examples/config.json`](examples/config.json), save
+the token in `keys_dir`, and add this to the agent's git settings:
+
+```ini
+[url "http://my-agent:<local token>@127.0.0.1:8092/gitlab.com/"]
+    insteadOf = https://gitlab.com/
+    insteadOf = git@gitlab.com:
+```
+
+`git-proxy-ssh` reads the token from `GIT_PROXY_TOKEN_FILE` (default `~/.config/git-proxy/token`) and the
+address from `GIT_PROXY_SSH_ADDR` (default `127.0.0.1:8093`).
 
 **Bind it only to loopback or to Unix sockets.** The local token travels over plain HTTP.
 
@@ -87,7 +121,7 @@ JSON at `$GIT_PROXY_CONFIG` (default `/etc/git-proxy/config.json`):
 
 | Right | Allows | Token used (key under `gitlab` and `github`) |
 |---|---|---|
-| `push` | push; without it, fetch only | `token` |
+| `push` | push, without push options; without it, fetch only | `token` |
 | `api` | read the API (required by all rights below) | `api_token` |
 | `api_create` | open merge or pull requests, edit title and description, comment | `api_create_token` |
 | `api_auto_merge` | GitLab only: set a checked auto-merge in `auto_merge_projects` | `auto_merge_token` |
@@ -96,6 +130,9 @@ JSON at `$GIT_PROXY_CONFIG` (default `/etc/git-proxy/config.json`):
 
 Use a separate token for each, with the smallest scope and role that works. Without its
 token, a request answers 503.
+
+`git push -o ...` is refused on GitLab with a 403, because GitLab opens and merges merge requests on
+such options (`merge_request.create`, `merge_request.auto_merge`).
 
 - **GitLab:** `api_token` needs only `read_api`, and `api_create_token` can belong to an
   account that is not allowed to merge.
@@ -127,15 +164,18 @@ Under `github`, with entries taken from `repos`:
 
 **Reading** (`api`): GET and HEAD for the project, pipelines, jobs, traces, artifacts, merge
 requests, commits, branches, labels and deployments, plus `/version` and `/user` for `glab`.
-Never variables, settings, members, hooks, deploy keys or access tokens. No GraphQL. Artifact
+Never variables, settings, members, hooks, deploy keys or access tokens. No GraphQL. GitLab adds a
+runner registration token to project details for a maintainer; the proxy removes it. Artifact
 downloads are followed without the token, only to `api_redirect_hosts`.
 
-**Opening merge requests** (`api_create`): any other field, such as `state_event`, is refused.
-So is text with a line that starts with `/`: GitLab could run it as a quick action
+**Opening merge requests** (`api_create`): source and target branch, title, description, labels,
+`squash`, `remove_source_branch` and `allow_collaboration`; later only title, description and labels.
+Any other field, such as `state_event`, is refused. A `target_project_id` must name an allowed project.
+Text with a line that starts with `/` is refused too: GitLab could run it as a quick action
 (`/approve`, `/merge`) in the name of the token's account.
 
 **All merge-request writes** (`api_write`): create, update, comment, unapprove; merge, rebase
-and approve only in `merge_groups`. No writes to branches, files or settings.
+and approve only in `merge_groups`, and quick actions only there too. No writes to branches, files or settings.
 
 **CI retries** (`api_write`): only in `retry_groups`. A retry runs the same commit again. New
 pipelines, `play`, `cancel`, schedules and triggers are refused.

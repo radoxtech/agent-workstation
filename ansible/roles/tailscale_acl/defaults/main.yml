@@ -1,19 +1,6 @@
 ---
 # false = render, check and compare only. true replaces the WHOLE tailnet policy.
 tailscale_acl_apply: false
-# Ports of the workstation that your own devices may reach.
-tailscale_acl_workstation_ports: [22]
-# What the workstation may reach in the tailnet, as "address:port". Empty = nothing.
-# Such an entry also needs firewall_tailscale_egress: true when the firewall is on.
-tailscale_acl_workstation_allow: []
-# Your Tailscale login. Limits access to the workstation to you and adds a test for it.
-# Empty = every member of the tailnet may reach the ports above.
-tailscale_acl_owner: ""
-# Tailscale addresses of your own devices. The policy's tests then prove that the
-# workstation cannot reach them on the ports below.
-tailscale_acl_protected: []
-tailscale_acl_protected_ports: [22, 80, 443, 445, 5900]
-
 tailscale_acl_build_dir: "{{ playbook_dir }}/../.build"
 # "-" is the tailnet the API key belongs to.
 tailscale_acl_api: https://api.tailscale.com/api/v2/tailnet/-/acl

@@ -6,32 +6,57 @@ streams the answer back unchanged.
 
 ## Quick start
 
-1. Create a local token for your agent. The proxy stores only the hash:
+You need [uv](https://docs.astral.sh/uv/) and an OpenRouter key. Everything these steps create is in
+`.local/`, which git ignores.
+
+1. Create a local token for your agent, and a config that knows only its hash:
 
    ```bash
-   TOKEN=$(openssl rand -hex 32)
-   printf %s "$TOKEN" | openssl dgst -sha256
+   cd apps/llm-proxy
+   mkdir -p .local/keys && chmod 700 .local
+   openssl rand -hex 32 | tr -d '\n' > .local/token
+   HASH=$(openssl dgst -sha256 -r .local/token | cut -d' ' -f1)
+   cat > .local/config.json <<EOF
+   {
+     "socket": "$PWD/.local/llm-proxy.sock",
+     "keys_dir": "$PWD/.local/keys",
+     "upstreams": [{
+       "name": "openrouter",
+       "prefix": "/openrouter/api/v1",
+       "base_url": "https://openrouter.ai/api/v1",
+       "key": "OPENROUTER_API_KEY",
+       "pin_models": ["z-ai/glm-5.3-flash"],
+       "routes": ["chat/completions", "models"]
+     }],
+     "clients": {"my-agent": {"token_sha256": "$HASH", "upstreams": ["openrouter"]}}
+   }
+   EOF
    ```
 
-2. Copy [`examples/config.json`](examples/config.json), put the hash in `token_sha256`, and
-   set `socket` and `keys_dir`. Each key is one file in `keys_dir`, named like `key` in the
-   config and readable only by the proxy's account.
-
-3. Start it. The directory for the socket must exist:
+2. Save the real key. Paste it and press Enter; it is not shown:
 
    ```bash
-   LLM_PROXY_CONFIG=./config.json uv run llm-proxy
+   read -rs KEY && printf %s "$KEY" > .local/keys/OPENROUTER_API_KEY; unset KEY
    ```
 
-4. Call it:
+3. Start the proxy:
 
    ```bash
-   curl --unix-socket /run/llm-proxy/llm-proxy.sock \
-        -H "Authorization: Bearer $TOKEN" \
+   LLM_PROXY_CONFIG=.local/config.json uv run llm-proxy
+   ```
+
+4. Call it from a second terminal, also in `apps/llm-proxy`. The model id names the host after `@`:
+
+   ```bash
+   curl --unix-socket .local/llm-proxy.sock \
+        -H "Authorization: Bearer $(cat .local/token)" \
         http://localhost/openrouter/api/v1/chat/completions \
         -H "Content-Type: application/json" \
         -d '{"model": "z-ai/glm-5.3-flash@wafer", "messages": [{"role": "user", "content": "Hi"}]}'
    ```
+
+This shows how it works. It protects the key only when the agent runs as **another account** than the
+proxy, as on [the workstation](../../ansible/README.md): here it could simply read `.local/`.
 
 The socket itself accepts any local user, so **who may connect is decided by its
 directory**: give that directory to the proxy's account and the agent's group, mode `0750`.
@@ -78,12 +103,15 @@ JSON at `$LLM_PROXY_CONFIG` (default `/etc/llm-proxy/config.json`):
 | `name`, `prefix` | name used in client lists and logs; path prefix that selects it |
 | `base_url` | `https://...`, `http://` to a Tailscale address (`100.64.0.0/10`), or `unix:/absolute/socket` for a server on the same machine. Plain HTTP anywhere else is refused. |
 | `key` | file name in `keys_dir`. Missing file: this upstream answers 503. A Unix-socket upstream needs none. |
-| `routes` | allowed paths below the prefix (default `["*"]`, all) |
-| `models`, `aliases`, `pin_models` | allowed models, see below. With none of the three, models are not checked. |
+| `routes` | allowed paths below the prefix. **Without it, all paths.** |
+| `models`, `aliases`, `pin_models` | allowed models, see below. **With none of the three, every model is allowed** and the other checks of the request body are off too. |
+| `server_tools` | `true` also allows what the provider runs itself, see below (default `false`) |
 | `headers` | extra headers sent upstream |
 | `max_body` | largest request body in bytes (default 8 MiB) |
 | `stream_body` | stream non-JSON bodies, such as audio uploads, at any size |
 | `include_usage` | ask for token counts in streamed chat answers, for telemetry |
+
+An empty list is an error, because it could be read as "nothing" or as "everything".
 
 ### Clients
 
@@ -112,11 +140,14 @@ The alias's fields win over the client's. Logs and telemetry keep the alias.
 
 `pin_models` lists models that a client may pin to any one host, named in the model id:
 `z-ai/glm-5.3-flash@wafer/nvfp4`. The proxy sends the bare model with
-`"provider": {"order": ["<host>"], "allow_fallbacks": false}`, so the client's own routing
-never wins. The bare id, without a host, is refused.
+`"provider": {"order": ["<host>"], "allow_fallbacks": false}`. The client's own routing (`order`,
+`only`, `ignore`, `sort`, `allow_fallbacks`) is dropped. Its other `provider` fields stay, such as
+`data_collection` and `zdr`. The bare id, without a host, is refused.
 
 A request with OpenRouter's `models` field (its fallback list) answers 403 on every upstream
-that checks models, because it would get around the list.
+that checks models, because it would get around the list. So does everything OpenRouter runs itself:
+`preset`, `plugins`, `web_search_options` and tools of another type than `function` or `custom`. They can
+call, and bill, other models. Allow them with `"server_tools": true` on the upstream.
 
 ### Service tiers
 

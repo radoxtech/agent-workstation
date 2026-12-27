@@ -1,5 +1,3 @@
 ---
-# The only account that may log in over SSH. Empty = the account this run uses.
-ssh_admin_user: ""
 ssh_hardening_file: /etc/ssh/sshd_config.d/00-agent-workstation.conf
 ssh_hardening_rollback_unit: agent-workstation-ssh-rollback
