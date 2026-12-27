@@ -148,7 +148,8 @@ _MR_UPDATE_ROUTE = re.compile(rf"/api/v4/projects/{_PROJECT}/merge_requests/\d+"
 MR_UPDATE_FIELDS = frozenset({"title", "description", "labels", "add_labels", "remove_labels"})
 # Fields whose text GitLab scans for quick actions; an api_create client may not send one.
 _TEXT_FIELDS = ("title", "description", "body")
-_QUICK_ACTION = re.compile(r"^[ \t]*/[A-Za-z_]", re.M)
+# WHY not only spaces: bots trim any Unicode whitespace, so "\u00a0/merge" is a command to them.
+_QUICK_ACTION = re.compile(r"^[\s\x00-\x1f\x7f-\x9f\u00ad\u180e\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff]*/[A-Za-z_]")
 # Writes that change what lands on a branch or count towards it: only in gitlab.merge_groups.
 _MERGE_ROUTES = {"PUT": re.compile(rf"/api/v4/projects/{_PROJECT}/merge_requests/\d+/(?:merge|rebase)"),
                  "POST": re.compile(rf"/api/v4/projects/{_PROJECT}/merge_requests/\d+/approve")}
@@ -316,7 +317,7 @@ def has_quick_action(fields: Dict[str, list]) -> bool:
     """Whether a title, description or note body has a line GitLab could run as a quick action."""
     for name in _TEXT_FIELDS:
         for value in fields.get(name, []):
-            if not isinstance(value, str) or _QUICK_ACTION.search(value):
+            if not isinstance(value, str) or any(_QUICK_ACTION.match(line) for line in value.splitlines()):
                 return True
     return False
 
@@ -387,13 +388,20 @@ def is_retry(method: str, raw_path: str) -> bool:
     return method == "POST" and _RETRY_ROUTE.fullmatch(raw_path) is not None
 
 
+class ClientGone(Exception):
+    """The client disconnected before its whole request arrived."""
+
+
 async def read_body(receive, limit: int) -> Optional[bytes]:
-    """The whole request body, or None when it is larger than limit."""
+    """The whole request body, or None when it is larger than limit.
+
+    Raises ClientGone when the client hangs up first: half a request must never be
+    acted on (a merge without its body would lose the commit it was meant for)."""
     body = bytearray()
     while True:
         message = await receive()
         if message.get("type") != "http.request":
-            return bytes(body)
+            raise ClientGone
         body += message.get("body", b"")
         if len(body) > limit:
             return None
@@ -590,6 +598,8 @@ class GitLabAPI:
 
         try:
             await self._handle(scope, receive, tracked_send, trace)
+        except ClientGone:
+            logger.info("client disconnected before its request was complete; nothing sent")
         finally:
             trace.finish(self.s.metrics)
 

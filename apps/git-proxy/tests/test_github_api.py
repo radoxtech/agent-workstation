@@ -87,7 +87,7 @@ def test_reads_with_the_real_token(auth):
 
 @pytest.mark.parametrize("tail", [
     "", "/pulls/3", "/pulls/3/files", "/issues/3/comments", "/commits/abcdef1/check-runs", "/branches/feat%2Fx",
-    "/branches/fix-secrets", "/actions/runs", "/actions/runs/5/jobs", "/actions/artifacts/5", "/check-runs/5/annotations"])
+    "/branches/fix-secrets", "/branches/fix%2Fsecrets", "/branches/keys", "/actions/runs", "/actions/runs/5/jobs", "/actions/artifacts/5", "/check-runs/5/annotations"])
 def test_readable_paths(tail):
     app, up = make()
     assert call(app, "GET", REPO + tail)[0] == 200 and len(up.requests) == 1
@@ -165,7 +165,8 @@ def test_create_clients_may(method, tail, body):
 
 @pytest.mark.parametrize("method,tail,body", [
     ("PATCH", "/pulls/3", {"state": "closed"}), ("PATCH", "/pulls/3", {"base": "release"}),
-    ("POST", "/pulls", {**PR, "head": "someone:feat"}), ("POST", "/pulls", {**PR, "head": 5}),
+    ("POST", "/pulls", {**PR, "head": "someone:feat"}), ("POST", "/pulls", {**PR, "head": 5}), ("POST", "/pulls", {**PR, "head": "example-org:other:feat"}),
+    ("PATCH", "/pulls/3", b'{"title":' + b"[" * 200_000),
     ("POST", "/pulls", {**PR, "head_repo": "someone/webapp"}), ("POST", "/pulls", {**PR, "maintainer_can_modify": True}),
     ("POST", "/issues/3/comments", {"body": "ok\n /merge"}), ("PATCH", "/pulls/3", {"body": "/deploy"}),
     ("POST", "/pulls/3/reviews", {"event": "APPROVE"}), ("PUT", "/pulls/3/merge", {}),
@@ -241,3 +242,72 @@ def test_load_settings(tmp_path):
     for bad in ({"merge_repos": ["acme/other"]}, {"retry_repos": "acme/app"}, {"api_base": "http://x"}):
         with pytest.raises(ConfigError):
             load(**bad)
+
+
+# --- regressions from the security review -------------------------------------------
+@pytest.mark.parametrize("prefix", ["\u00a0", "\u2028", "\u3000", "\ufeff", "\x0b", "\x0c", "\u200b", "ok\r", "ok\u2028 ", "ok\r\n\t"])
+def test_slash_commands_behind_odd_whitespace(prefix):
+    app, up = make()
+    assert call(app, "POST", REPO + "/issues/3/comments", {"body": prefix + "/deploy"}, CREATE)[0] == 403
+    assert up.requests == []
+
+
+def test_ordinary_text_with_slashes_passes():
+    app, up = make()
+    assert call(app, "POST", REPO + "/issues/3/comments", {"body": "see src/app.py\nand/or this"}, CREATE)[0] == 200
+
+
+@pytest.mark.parametrize("path,token", [("/api/v3/repos/example-org/sandbox/pulls/3/merge", "authorization"),
+                                        ("/api/v4/projects/acme%2Fapp/merge_requests/3/merge", "private-token")])
+def test_a_request_cut_short_is_never_sent(path, token):
+    app, up = make(gitlab_groups=["acme"], gitlab_merge_groups=["acme/"], api_token="x", api_write_token="x")
+    sent = []
+
+    async def receive():
+        return {"type": "http.disconnect"}
+
+    async def send(m):
+        sent.append(m)
+
+    value = WRITE if token == "private-token" else f"Bearer {WRITE}"
+    asyncio.run(app({"type": "http", "method": "PUT", "path": path.replace("%2F", "/"), "raw_path": path.encode(),
+                     "query_string": b"", "headers": [(token.encode(), value.encode())]}, receive, send))
+    assert up.requests == [] and sent == []
+
+
+def answering(status=200, headers=None, content=b"", **kw):
+    async def handler(request):
+        return httpx.Response(status, headers=headers or {}, stream=httpx.ByteStream(content))
+    base = dict(clients={h(READ): Client("reader", True, api=True)}, github_repos=["example-org/webapp"],
+                github_api_token="gh-read", http_tcp="127.0.0.1:8092")
+    return GitHTTP(Settings(**{**base, **kw}), httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+
+
+def test_clone_credentials_are_removed():
+    body = json.dumps({"name": "webapp", "temp_clone_token": "S3", "head": [{"repo": {"id": 1, "temp_clone_token": "S3"}}]})
+    app = answering(headers={"content-type": "application/json", "content-length": str(len(body))}, content=body.encode())
+    status, headers, out = call(app, "GET", REPO)
+    assert status == 200 and json.loads(out) == {"name": "webapp", "head": [{"repo": {"id": 1}}]}
+    assert headers["content-length"] == str(len(out))
+
+
+def test_not_modified_and_headers_that_are_not_ascii():
+    app = answering(304, {"content-type": "application/json", "etag": "x"})
+    status, headers, out = call(app, "GET", REPO, headers=[("user-agent", "caf\xe9")])
+    assert (status, out, headers["etag"]) == (304, b"", "x") and "content-length" not in headers
+
+
+def test_enterprise_downloads_from_the_same_host():
+    seen = []
+
+    async def handler(request):
+        seen.append(request)
+        if request.url.path.startswith("/api/v3/"):
+            return httpx.Response(302, headers={"location": "https://git.example.com/_services/log?sig=1"})
+        return httpx.Response(200, stream=httpx.ByteStream(b"LOGS"))
+    for hosts, status in ((["git.example.com"], 200), ([], 502)):
+        app = GitHTTP(Settings(clients={h(READ): Client("reader", True, api=True)}, github_repos=["example-org/webapp"],
+                               github_api_token="gh-read", github_api_base="https://git.example.com/api/v3",
+                               github_redirect_hosts=hosts), httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+        assert call(app, "GET", REPO + "/actions/jobs/7/logs")[0] == status
+    assert "authorization" not in seen[1].headers and len(seen) == 3

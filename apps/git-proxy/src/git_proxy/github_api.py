@@ -39,7 +39,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from .gitlab_api import MAX_WRITE_BODY, clean_query, has_quick_action, read_body
+from .gitlab_api import MAX_WRITE_BODY, ClientGone, clean_query, has_quick_action, read_body
 
 logger = logging.getLogger("git_proxy.github")
 
@@ -62,16 +62,19 @@ _READ = re.compile("|".join([
 ]))
 # ".." and "%2E" would leave the repository; an encoded "/" is fine only inside a branch name.
 _BAD = re.compile(r"\.\.|%2[eE]|%00|%5[cC]|//|\\")
-_BLOCKED = re.compile(r"(?:/|%2[fF])(?:protection|secrets|variables|hooks|keys|collaborators|environments|dispatches)"
-                      r"(?:/|%2[fF]|$)", re.I)
+_BLOCKED = re.compile(r"/(?:secrets|variables|hooks|keys|collaborators|environments|dispatches)(?:/|$)"
+                      r"|(?:/|%2f)protection(?:/|%2f|$)", re.I)
+_BRANCH = re.compile(r"/branches/[^/]+")
 
 # Where GitHub sends log and artifact downloads (signed URLs: no token needed or sent);
 # the hosts are listed under domains.actions at https://api.github.com/meta.
 _STORAGE = re.compile(r"(?:productionresultssa\d{1,3}\.blob\.core\.windows\.net"
                       r"|[a-z0-9-]+\.actions\.githubusercontent\.com)")
-_PASS_REQUEST = {"accept", "user-agent", "accept-encoding", "if-none-match", "if-modified-since", "range",
+_PASS_REQUEST = {"accept", "user-agent", "if-none-match", "if-modified-since", "range",
                  "x-github-api-version"}
 _PASS_STORAGE = {"accept", "user-agent", "accept-encoding", "range"}
+# A short-lived clone credential GitHub may put into repository objects.
+_SECRET_FIELD = "temp_clone_token"
 _HOP_BY_HOP = {"connection", "keep-alive", "transfer-encoding", "server", "date", "set-cookie"}
 _REDIRECTS = (301, 302, 303, 307, 308)
 
@@ -119,7 +122,11 @@ def split_repo(path: str) -> Optional[tuple]:
 
 
 def readable(rest: str) -> bool:
-    return not _BLOCKED.search(rest) and _READ.fullmatch(rest) is not None
+    if _READ.fullmatch(rest) is None:
+        return False
+    if _BRANCH.fullmatch(rest):                           # a branch may be called "keys"
+        return not re.search(r"%2fprotection(?:%2f|$)", rest, re.I)
+    return not _BLOCKED.search(rest)
 
 
 def find_write(method: str, rest: str) -> Optional[Write]:
@@ -147,9 +154,22 @@ def _object(body: bytes) -> Optional[dict]:
         return {}
     try:
         data = json.loads(body)
-    except ValueError:
+    except (ValueError, RecursionError):                  # RecursionError: absurdly deep nesting
         return None
     return data if isinstance(data, dict) else None
+
+
+def without_secret(body: bytes) -> bytes:
+    """A JSON answer without GitHub's clone credentials, at any depth."""
+    if _SECRET_FIELD.encode() not in body:
+        return body
+
+    def clean(value):
+        if isinstance(value, dict):
+            return {k: clean(v) for k, v in value.items() if k != _SECRET_FIELD}
+        return [clean(v) for v in value] if isinstance(value, list) else value
+
+    return json.dumps(clean(json.loads(body))).encode()
 
 
 class GitHubAPI:
@@ -183,7 +203,8 @@ class GitHubAPI:
             await response.aclose()
             target = urlsplit(location)
             host = target.hostname or ""
-            if host == urlsplit(self.s.github_api_base).hostname:
+            api = urlsplit(self.s.github_api_base)
+            if host == api.hostname and target.path.startswith(api.path + "/"):
                 return None, "the repository was renamed or moved; update github.repos"
             if target.scheme != "https" or not self._storage_allowed(host):
                 logger.warning("redirect to %s refused (not in github.api_redirect_hosts)", host or "?")
@@ -207,6 +228,8 @@ class GitHubAPI:
 
         try:
             await self._handle(scope, receive, tracked_send, trace)
+        except ClientGone:
+            logger.info("client disconnected before its request was complete; nothing sent")
         finally:
             trace.finish(self.s.metrics)
 
@@ -290,7 +313,7 @@ class GitHubAPI:
                 await refuse(403, f"field not allowed here: {extra[0]}", "field_not_allowed")
                 return
             head = fields.get("head")
-            if head is not None and (not isinstance(head, str)
+            if head is not None and (not isinstance(head, str) or head.count(":") > 1
                                      or ":" in head and head.split(":", 1)[0].lower() != repo.split("/")[0]):
                 await refuse(403, "head must be a branch of the same repository", "field_not_allowed")
                 return
@@ -315,10 +338,10 @@ class GitHubAPI:
             await refuse(503, "GitHub API token not configured on this machine")
             return
 
-        out = {k: v for k, v in headers.items() if k in _PASS_REQUEST}
+        out = {k: v for k, v in headers.items() if k in _PASS_REQUEST and v.isascii()}
         out.setdefault("accept", "application/vnd.github+json")
         out.setdefault("user-agent", "git-proxy")        # GitHub refuses requests without one
-        out.setdefault("accept-encoding", "identity")    # raw bytes are relayed as they come
+        out["accept-encoding"] = "identity"              # answers are checked below, so not compressed
         if body:
             out["content-type"] = "application/json"
         out["authorization"] = f"Bearer {token}"
@@ -336,8 +359,24 @@ class GitHubAPI:
             await refuse(502, why)
             return
         try:
-            await send({"type": "http.response.start", "status": response.status_code,
-                        "headers": self._response_headers(response, repo)})
+            answer = self._response_headers(response, repo)
+            if method != "HEAD" and "json" in response.headers.get("content-type", "").lower():
+                try:
+                    data = without_secret(await response.aread())
+                except (ValueError, RecursionError, httpx.HTTPError) as exc:
+                    logger.error("unreadable answer from GitHub: %s", type(exc).__name__)
+                    trace.upstream_error = True
+                    await refuse(502, "unreadable answer from GitHub")
+                    return
+                answer = [(k, v) for k, v in answer if k.lower() not in (b"content-length", b"content-encoding")]
+                if response.status_code not in (204, 304):
+                    answer.append((b"content-length", str(len(data)).encode()))
+                await send({"type": "http.response.start", "status": response.status_code, "headers": answer})
+                await send({"type": "http.response.body", "body": data})
+                trace.upstream_error = response.status_code >= 500
+                log(response.status_code)
+                return
+            await send({"type": "http.response.start", "status": response.status_code, "headers": answer})
             async for chunk in response.aiter_raw():
                 await send({"type": "http.response.body", "body": chunk, "more_body": True})
             await send({"type": "http.response.body", "body": b""})
