@@ -35,7 +35,11 @@ Configuration: JSON file (GIT_PROXY_CONFIG, default /etc/git-proxy/config.json)
                  "auto_merge_protected_paths": ["src/gateway/"],       # extra path prefixes auto-merge refuses
                  "auto_merge_token": "GITLAB_AUTOMERGE_TOKEN"},   # sends those auto-merges
       "github": {"host": "github.com", "repos": ["example-org/search-mcp"],
-                 "key": "GITHUB_AGENT_SSH_KEY", "known_hosts": "/etc/ssh/ssh_known_hosts"},
+                 "key": "GITHUB_AGENT_SSH_KEY", "known_hosts": "/etc/ssh/ssh_known_hosts",
+                 "api_token": "GITHUB_READ_API_TOKEN",         # REST API (github_api.py)
+                 "api_create_token": "GITHUB_PR_CREATE_TOKEN", # opening pull requests
+                 "api_write_token": "GITHUB_WRITE_TOKEN",      # all pull-request writes
+                 "merge_repos": [], "retry_repos": []},        # where merges and CI re-runs pass; missing = none
       "clients": {"<sha256 of token>": {"name": "opencode", "push": true, "api": false, "api_create": false,
                                         "api_write": false}},
       "events_dir": "/var/lib/git-proxy/events",
@@ -104,9 +108,9 @@ class ConfigError(RuntimeError):
 class Client:
     name: str
     push: bool
-    api: bool = False          # may read the GitLab REST API (gitlab_api.py)
-    api_write: bool = False    # may also write merge requests (gitlab_api.py, needs api)
-    api_create: bool = False   # may open, edit and comment on merge requests (gitlab_api.py, needs api)
+    api: bool = False          # may read the GitLab and GitHub REST APIs (gitlab_api.py, github_api.py)
+    api_write: bool = False    # may also write merge and pull requests (needs api)
+    api_create: bool = False   # may open, edit and comment on them, nothing more (needs api)
     api_auto_merge: bool = False  # may set checked auto-merges in gitlab.auto_merge_projects only (needs api)
     api_projects: bool = False    # may create private projects in gitlab.project_groups (needs api)
 
@@ -131,6 +135,13 @@ class Settings:
     github_host: str = "github.com"
     github_repos: List[str] = field(default_factory=list)   # "owner/repo", lower case
     github_key: str = ""                                # path to the private key file
+    github_api_base: str = "https://api.github.com"     # GitHub REST API (github_api.py)
+    github_api_token: str = ""                          # reads; "" = off
+    github_api_create_token: str = ""                   # opening pull requests (api_create); "" = off
+    github_api_write_token: str = ""                    # all pull-request writes (api_write); "" = off
+    github_merge_repos: List[str] = field(default_factory=list)   # where merge and approve pass, lower case
+    github_retry_repos: List[str] = field(default_factory=list)   # where CI re-runs pass, lower case
+    github_redirect_hosts: List[str] = field(default_factory=list)  # extra download hosts (GitHub's own are known)
     known_hosts: str = "/etc/ssh/ssh_known_hosts"
     http_tcp: str = ""
     http_unix: str = ""
@@ -232,6 +243,22 @@ def load_settings(path: str) -> Settings:
         if not _GITHUB_REPO.fullmatch(repo):
             raise ConfigError(f"bad GitHub repo {repo!r} (owner/name)")
         repos.append(repo.lower().removesuffix(".git"))
+
+    def some_repos(key: str) -> List[str]:
+        """github.<key>: repositories out of github.repos; missing means none (fail closed)."""
+        value = gh.get(key, [])
+        if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
+            raise ConfigError(f"github.{key} must be a list of strings")
+        for repo in value:
+            if repo.lower() not in repos:
+                raise ConfigError(f"github.{key}: {repo!r} is not in github.repos")
+        return [repo.lower() for repo in value]
+
+    github_host = str(gh.get("host", "github.com"))
+    default_api = "https://api.github.com" if github_host == "github.com" else f"https://{github_host}/api/v3"
+    github_api = str(gh.get("api_base", default_api)).rstrip("/")
+    if not github_api.startswith("https://"):
+        raise ConfigError("github.api_base must be https://")
     key_path = keys_dir / gh["key"] if gh.get("key") else None
     metrics_file = data.get("metrics_file")
     if metrics_file is not None and not isinstance(metrics_file, str):
@@ -254,7 +281,14 @@ def load_settings(path: str) -> Settings:
         auto_merge_token=secret(gl.get("auto_merge_token", "")),
         gitlab_project_groups=[dict(e) for e in project_groups],
         api_redirect_hosts=[str(x) for x in gl.get("api_redirect_hosts", DEFAULT_REDIRECT_HOSTS)],
-        github_host=str(gh.get("host", "github.com")),
+        github_host=github_host,
+        github_api_base=github_api,
+        github_api_token=secret(gh.get("api_token", "")),
+        github_api_create_token=secret(gh.get("api_create_token", "")),
+        github_api_write_token=secret(gh.get("api_write_token", "")),
+        github_merge_repos=some_repos("merge_repos"),
+        github_retry_repos=some_repos("retry_repos"),
+        github_redirect_hosts=[str(x) for x in gh.get("api_redirect_hosts", [])],
         github_repos=repos,
         github_key=str(key_path) if key_path and key_path.is_file() else "",
         known_hosts=str(gh.get("known_hosts", "/etc/ssh/ssh_known_hosts")),
@@ -402,11 +436,13 @@ async def _plain(send: Send, status: int, text: str, extra: Optional[List[Tuple[
 
 class GitHTTP:
     def __init__(self, settings: Settings, client: Optional[httpx.AsyncClient] = None):
+        from .github_api import GitHubAPI
         from .gitlab_api import GitLabAPI
 
         self.s = settings
         self.client = client or httpx.AsyncClient(timeout=httpx.Timeout(900.0, connect=15.0), follow_redirects=False)
         self.api = GitLabAPI(settings, client)
+        self.github_api = GitHubAPI(settings, client)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "lifespan":
@@ -418,6 +454,9 @@ class GitHTTP:
                     await send({"type": "lifespan.shutdown.complete"})
                     return
         if scope["type"] != "http":
+            return
+        if scope.get("path", "").startswith("/api/v3/"):          # GitHub; GitLab's is /api/v4
+            await self.github_api(scope, receive, send)
             return
         if scope.get("path", "").startswith("/api/"):
             await self.api(scope, receive, send)

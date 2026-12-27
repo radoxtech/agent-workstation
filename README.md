@@ -22,7 +22,7 @@ for the models, repositories and chats that the agent is allowed to use.
 | App | What the agent can do | What it cannot do |
 |---|---|---|
 | [llm-proxy](apps/llm-proxy) | call the models you listed | see an API key, use another model or a dearer service tier |
-| [git-proxy](apps/git-proxy) | fetch, push, and (GitLab) read CI and open merge requests | see a token or SSH key, reach other repositories, merge where you did not allow it |
+| [git-proxy](apps/git-proxy) | fetch, push, read CI and open merge or pull requests | see a token or SSH key, reach other repositories, merge where you did not allow it |
 | [telegram-proxy](apps/telegram-proxy) | write to the chats you listed, receive the bot's updates if you allow it | see the bot token, write to other chats, change the bot |
 
 They work on their own: use one, two or all three. Each is a small Python service with two

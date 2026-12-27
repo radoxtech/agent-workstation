@@ -6,10 +6,9 @@ the repository and the client's rights, then adds the real token or SSH key.
 | | GitLab | GitHub |
 |---|---|---|
 | fetch and push | over HTTP, for the listed groups | over an SSH relay, for the listed repositories |
-| read CI, merge requests, commits | yes, for clients with `api` | not supported |
-| open merge requests | yes, for clients with `api_create` | not supported |
-
-On GitHub an agent can push a branch, but it cannot open a pull request through this proxy.
+| read CI, merge or pull requests, commits | for clients with `api` | for clients with `api` |
+| open merge or pull requests | for clients with `api_create` | for clients with `api_create` |
+| merge, approve, retry CI | for clients with `api_write`, only where you list it | the same |
 
 ## Quick start
 
@@ -69,7 +68,9 @@ JSON at `$GIT_PROXY_CONFIG` (default `/etc/git-proxy/config.json`):
     "host": "github.com",
     "repos": ["example-org/webapp"],
     "key": "GITHUB_AGENT_SSH_KEY",
-    "known_hosts": "/etc/ssh/ssh_known_hosts"
+    "known_hosts": "/etc/ssh/ssh_known_hosts",
+    "api_token": "GITHUB_READ_API_TOKEN",
+    "api_create_token": "GITHUB_PR_CREATE_TOKEN"
   },
   "clients": {
     "0000000000000000000000000000000000000000000000000000000000000000": {
@@ -84,22 +85,29 @@ JSON at `$GIT_PROXY_CONFIG` (default `/etc/git-proxy/config.json`):
 
 ### Client rights
 
-| Right | Allows | Token used (key under `gitlab`) |
+| Right | Allows | Token used (key under `gitlab` and `github`) |
 |---|---|---|
 | `push` | push; without it, fetch only | `token` |
-| `api` | read the GitLab API (required by all rights below) | `api_token` |
-| `api_create` | open merge requests, edit title, description and labels, comment | `api_create_token` |
-| `api_auto_merge` | set a checked auto-merge in `auto_merge_projects` | `auto_merge_token` |
-| `api_write` | all merge-request writes, CI retries and the checked auto-merge, within the lists below | `api_write_token`; auto-merge: `auto_merge_token` |
-| `api_projects` | create private projects in `project_groups` | `api_write_token` |
+| `api` | read the API (required by all rights below) | `api_token` |
+| `api_create` | open merge or pull requests, edit title and description, comment | `api_create_token` |
+| `api_auto_merge` | GitLab only: set a checked auto-merge in `auto_merge_projects` | `auto_merge_token` |
+| `api_write` | all merge-request or pull-request writes, CI retries and (GitLab) the checked auto-merge, within the lists below | `api_write_token`; auto-merge: `auto_merge_token` |
+| `api_projects` | GitLab only: create private projects in `project_groups` | `api_write_token` |
 
-Use a separate token for each, with the smallest scope and role that works. For example,
-`api_token` needs only `read_api`, and `api_create_token` can belong to an account that is
-not allowed to merge. Without its token, a write answers 503.
+Use a separate token for each, with the smallest scope and role that works. Without its
+token, a request answers 503.
+
+- **GitLab:** `api_token` needs only `read_api`, and `api_create_token` can belong to an
+  account that is not allowed to merge.
+- **GitHub:** use fine-grained personal access tokens limited to the listed repositories.
+  `api_token` needs read access to Actions, Commit statuses, Contents, Deployments, Issues
+  and Pull requests. `api_create_token` needs only Pull requests (write). `api_write_token`
+  also needs Contents (write) to merge and Actions (write) to re-run CI. Check runs do not
+  accept these tokens in private repositories; read Actions runs and jobs instead.
 
 ### Where writes are allowed
 
-These lists are keys under `gitlab`. **Missing or empty means nowhere.**
+**Missing or empty means nowhere.** Under `gitlab`:
 
 | Key | Entries | Controls |
 |---|---|---|
@@ -107,6 +115,13 @@ These lists are keys under `gitlab`. **Missing or empty means nowhere.**
 | `retry_groups` | path prefixes ending in `/` | retrying a CI job or pipeline |
 | `auto_merge_projects` | exact paths, e.g. `"acme/webapp"` | checked auto-merge |
 | `project_groups` | `{"id": 1234567, "path": "acme/sandbox"}` | creating projects |
+
+Under `github`, with entries taken from `repos`:
+
+| Key | Controls |
+|---|---|
+| `merge_repos` | merging, approving, updating the branch |
+| `retry_repos` | re-running a CI run or job |
 
 ## What passes on the GitLab API
 
@@ -149,6 +164,40 @@ Protected paths are those that could weaken the checks: CI config (`.gitlab-ci.y
 ```json
 "auto_merge_protected_paths": ["src/gateway/", "deploy/"]
 ```
+
+## What passes on the GitHub API
+
+The proxy serves it under `/api/v3`:
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" \
+     http://127.0.0.1:8092/api/v3/repos/example-org/webapp/actions/runs
+
+curl -H "Authorization: Bearer $TOKEN" \
+     http://127.0.0.1:8092/api/v3/repos/example-org/webapp/pulls \
+     -d '{"title": "Fix login", "head": "fix/login", "base": "main", "body": "Closes a bug."}'
+```
+
+**The `gh` command does not work through the proxy:** much of it, including `gh pr create`,
+uses GraphQL, which is refused because one endpoint would open everything the token can do.
+
+**Reading** (`api`): GET and HEAD for the repository, pull requests, comments, commits,
+branches, labels, deployments, checks and Actions (runs, jobs, logs, artifacts). Never
+secrets, variables, settings, hooks, keys, environments or collaborators. Logs and artifacts
+are followed without the token, only to GitHub's own storage. Add hosts with
+`api_redirect_hosts`, for example for GitHub Enterprise Server.
+
+**Opening pull requests** (`api_create`): from a branch of the same repository; change the
+title and body, and comment. GitHub treats pull requests as issues, so comments on plain
+issues pass too. Text with a line that starts with `/` is refused, because bots and workflows
+may act on such commands.
+
+**All pull-request writes** (`api_write`): also close, reopen, change the base branch and
+review; merge and approve only in `merge_repos`; re-run CI only in `retry_repos`. No writes to
+branches, files or settings, and no workflow dispatch.
+
+A write must be a JSON object with known fields only. For GitHub Enterprise Server set
+`host`; the API address follows from it, or set `api_base`.
 
 ## Push events (optional)
 

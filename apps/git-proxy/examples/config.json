@@ -13,7 +13,9 @@
     "host": "github.com",
     "repos": ["example-org/webapp"],
     "key": "GITHUB_AGENT_SSH_KEY",
-    "known_hosts": "/etc/ssh/ssh_known_hosts"
+    "known_hosts": "/etc/ssh/ssh_known_hosts",
+    "api_token": "GITHUB_READ_API_TOKEN",
+    "api_create_token": "GITHUB_PR_CREATE_TOKEN"
   },
   "clients": {
     "0000000000000000000000000000000000000000000000000000000000000000": {
